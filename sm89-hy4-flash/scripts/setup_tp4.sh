@@ -18,18 +18,26 @@ for tool in cmake nasm protoc pkg-config nvcc cargo rustc flock tar; do
 done
 mkdir -p "$work"/{tmp,native,src,logs,bin}
 cd "$work"
-if [[ ! -e venv/bin/python ]]; then
-    "${PYTHON_BIN:-python3.12}" -m venv venv
+if [[ -n ${SM89_PYTHON:-} ]]; then
+    py=$SM89_PYTHON
+    [[ -x $py ]] || { echo "SM89_PYTHON is not executable: $py" >&2; exit 2; }
+    dep_marker="$(dirname "$(dirname "$py")")/.dependencies"
+else
+    if [[ ! -e venv/bin/python ]]; then
+        "${PYTHON_BIN:-python3.12}" -m venv venv
+    fi
+    py=$work/venv/bin/python
+    dep_marker=venv/.dependencies
 fi
-py=$work/venv/bin/python
+export PATH="$(dirname "$py"):$PATH"
 "$py" -c 'import sys; assert sys.version_info[:2] == (3,12), "Use Python 3.12"'
-if [[ ! -e venv/.dependencies ]]; then
+if [[ ! -e "$dep_marker" ]]; then
     "$py" -m pip install 'setuptools>=77' wheel 'maturin>=1.9,<2' packaging
     "$py" -m pip install --no-deps --index-url https://download.pytorch.org/whl/cu132 torch==2.14.1+cu132 torchvision==0.29.1+cu132
     "$py" -m pip install -r "$pack/requirements-tp4.txt"
     "$py" -m pip check
     "$py" -c 'import torch, triton, cryptography, google.protobuf, safetensors, transformers, rich, accelerate, PIL, numpy, huggingface_hub'
-    touch venv/.dependencies
+    touch "$dep_marker"
 fi
 # Each patch set is tied to a specific source commit. Never reset a user's checkout.
 fetch_source() {
@@ -62,7 +70,11 @@ checkout() {
     mv "$tmp" "$d"
 }
 checkout ignition-python hyperflare-inference 543d9c55b5d853f6bd629a7d6759c59dc423aec1 ignition-hy4-543d9c5.patch
-checkout hyperflare-exporter hyperflare-inference 3627402b0d56f75592bf176ea3527df41d314052 ignition-exporter-3627402-ad102.patch
+exporter_patches=(ignition-exporter-3627402-ad102.patch)
+if [[ ${1:-} == hy41-tp8-k64-8192 ]]; then
+    exporter_patches+=(hyperflare-exporter-bf16-engram.patch)
+fi
+checkout hyperflare-exporter hyperflare-inference 3627402b0d56f75592bf176ea3527df41d314052 "${exporter_patches[@]}"
 checkout hyperflare-recipes hyperflare-recipes 0defd0de8ba0525adf8867f78dd6c8b942c14946 hyperflare-recipes-sm89-hy4.patch hyperflare-recipes-sm89-v2-fp8-unlock.patch
 checkout flashinfer flashinfer 9bf66487cd30170a4925821261eb2cfd4d34020f flashinfer-sm89-hy4.patch
 cp "$pack"/kernels/{dense_mla_sm89,sm89_fp8_moe,sm89_prefill_fp8_dense}.py src/hyperflare-recipes/hyperflare_recipes/components/

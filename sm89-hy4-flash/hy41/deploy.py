@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 from tp4 import CONFIG, KEY, PROFILE, SCRIPTS, preflight, require, run
@@ -12,25 +13,52 @@ from verify_input import check_ready
 HERE = Path(__file__).resolve().parent
 
 
-FP4 = sys.argv[2:] == ["--fp4"]
-TP = 2 if FP4 else 4
+OPTIONS = sys.argv[2:]
+FP4 = "--fp4" in OPTIONS
+K64 = "--k64" in OPTIONS
+TP = int(os.environ.get("HY41_TP", "8" if "--tp8" in OPTIONS else ("2" if FP4 else "4")))
+TP8 = TP == 8
+RAW = (FP4 and TP != 2) or K64
 
 
 def verify(work, path):
-    if FP4:
+    if TP8:
+        return verify_tp4(work, path, tp=8, max_width=5)
+    if FP4 and TP == 2:
         return verify_tp4(work, path, tp=2, fixed_tp2=True)
+    if FP4:
+        return verify_tp4(work, path, tp=TP, max_width=5)
     return verify_tp4(work, path, max_width=5)
 
 
 def build(work):
     out = work / "cores" / "optimized"
-    placement = work / "bin/flare.placement.json"
+    placement = work / "bin" / "flare.placement.json"
+    if RAW:
+        if not out.exists():
+            raw_file = work / "raw-core.txt"
+            if not raw_file.exists():
+                ckpt = Path(os.environ["CKPT"]).resolve()
+                check_ready(ckpt, FP4, K64)
+                os.environ.update(CKPT=str(ckpt), CFG=str(work / CONFIG))
+                run("bash", HERE / ("export_k64_tp8.sh" if K64 else "fp4/export.sh"))
+                candidates = list((work / "cores/models").glob("*/*/model.safetensors"))
+                require(len(candidates) == 1, f"Expected one exported core in {work / 'cores/models'}")
+                verify(work, candidates[0])
+                raw_file.write_text(str(candidates[0]))
+            raw = Path(raw_file.read_text().strip())
+            require(raw.resolve().is_relative_to((work / "cores/models").resolve()), "Unexpected raw core path")
+            verify(work, raw)
+            shutil.copytree(raw.parent, out, copy_function=os.link)
+        verify(work, out / "model.safetensors")
+        print("Prepared", out)
+        return
     if not out.exists():
         raw_file = work / "raw-core.txt"
         if not raw_file.exists():
             ckpt = Path(os.environ["CKPT"]).resolve()
 
-            check_ready(ckpt, FP4)
+            check_ready(ckpt, FP4, K64)
             os.environ.update(CKPT=str(ckpt), CFG=str(work / CONFIG))
             if FP4:
                 run("bash", HERE / "fp4/export.sh")
@@ -92,11 +120,12 @@ def main(action):
     core = work / "cores/optimized/model.safetensors"
     print("Using", core, flush=True)
     verify(work, core)
-    placement = work / "bin/flare.placement.json"
-    rules = json.loads(placement.read_text())
-    require(rules == expected_rules(core), "Placement differs from this local core")
-    require({r.get("rank") for r in rules if "rank" in r} == set(range(TP)), "Incomplete placement")
-    if FP4:
+    if not RAW:
+        placement = work / "bin/flare.placement.json"
+        rules = json.loads(placement.read_text())
+        require(rules == expected_rules(core), "Placement differs from this local core")
+        require({r.get("rank") for r in rules if "rank" in r} == set(range(TP)), "Incomplete placement")
+    if FP4 and not RAW:
         from fp4.profile import launch
 
         return launch(work, core, action == "check")
@@ -107,12 +136,19 @@ def main(action):
         TRUST_STORE=str(work / "trust.toml"),
         FLARE_HOST=os.getenv("FLARE_HOST", "127.0.0.1"),
     )
-    args = ["bash", str(SCRIPTS / "serve_tp4_fp8.sh"), str(core), "--custom-profile"]
+    if TP8:
+        args = ["bash", str(SCRIPTS / "serve_tp8_fp8.sh"), str(core)]
+    elif RAW:
+        args = ["bash", str(SCRIPTS / "serve_tp4_fp8.sh"), str(core)]
+    else:
+        args = ["bash", str(SCRIPTS / "serve_tp4_fp8.sh"), str(core), "--custom-profile"]
     if action == "check":
         args.append("--check")
     os.execvp("bash", args)
 
 
 if __name__ == "__main__":
-    require(FP4 or len(sys.argv) == 2, "Invalid deployment options")
+    require(TP == 8 or not K64, "K64 deployment requires TP8")
+    require(not (TP == 8) or FP4 or K64, "TP8 uses the MXFP4 or K64 expert checkpoint")
+    require(FP4 or K64 or len(sys.argv) == 2, "Invalid deployment options")
     main(sys.argv[1])

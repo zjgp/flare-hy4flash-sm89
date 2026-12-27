@@ -119,6 +119,20 @@ CONFIG="${CONFIG:-$WORK_DIR/ignition.toml}"
 PUBLISHER="${PUBLISHER:-$WORK_DIR/development-publisher.json}"
 TRUST_STORE="${TRUST_STORE:-$WORK_DIR/trust.toml}"
 
+api_key_args=()
+API_KEY_FILE="${FLARE_API_KEY_FILE:-$WORK_DIR/api-key}"
+if [[ -e $API_KEY_FILE ]]; then
+  [[ -r $API_KEY_FILE ]] || {
+    echo "API key file is not readable: $API_KEY_FILE" >&2
+    exit 1
+  }
+  api_key_args=(--api-key-file "$(realpath -e -- "$API_KEY_FILE")")
+  echo "API key authentication enabled from $API_KEY_FILE" >&2
+elif [[ -n ${FLARE_API_KEY_FILE:-} ]]; then
+  echo "API key file not found: $API_KEY_FILE" >&2
+  exit 1
+fi
+
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1,2,3}"
 export CUDA_DEVICE_MAX_CONNECTIONS=32
@@ -155,6 +169,7 @@ ulimit -Sn 65536
 
 exec "$FLARE_BIN" run "$CORE" \
   --config "$CONFIG" \
+  "${api_key_args[@]}" \
   --publisher-keys "$PUBLISHER" \
   --trust-store "$TRUST_STORE" \
   --dangerously-accept-publisher local-development \
@@ -164,7 +179,7 @@ exec "$FLARE_BIN" run "$CORE" \
   --embedding-table-storage ram \
   --kv-cache-limit memory \
   "${scheduling[@]}" \
-  --mtp-draft-tokens 2 \
+  --mtp-draft-tokens "${HY4_MTP_DRAFT_TOKENS:-2}" \
   --no-mtp-adaptive-verification \
   --host "${FLARE_HOST:-0.0.0.0}" \
   --port "${FLARE_PORT:-8075}" \

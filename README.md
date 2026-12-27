@@ -2,6 +2,15 @@
 
 用两张或四张 48 GB 版 RTX 4090 部署 **Hy4.1-Flash**。双卡用 MXFP4 路由专家，四卡用 FP8。两种配方均可从腾讯官方 BF16 权重开始，一条命令完成下载、转换、SM89 编译、本地签名和启动。
 
+## TP4 MXFP4 / TP8 K64 合并入口
+
+`sm89-hy4-flash/` 已把 4 卡 TP4 MXFP4 与 8 卡 TP8 K64（K64 FP8 路由专家 + BF16 Engram）两种 Hy4.1 SM89 部署合并到同一套代码中。统一入口为 `setup-tp4.sh`、`server-tp4.sh`、`setup-tp8.sh`、`server-tp8.sh`。安装、工作区、API Key、局域网启动和验收见 **[sm89-hy4-flash/README.md](sm89-hy4-flash/README.md)**。
+
+| 模式 | 构建/验证 | 启动 |
+| --- | --- | --- |
+| TP4 MXFP4 | `bash sm89-hy4-flash/setup-tp4.sh WORK_DIR [BF16_DIR]` | `bash sm89-hy4-flash/server-tp4.sh WORK_DIR` |
+| TP8 K64 | `bash sm89-hy4-flash/setup-tp8.sh WORK_DIR [BF16_DIR]` | `bash sm89-hy4-flash/server-tp8.sh WORK_DIR` |
+
 ## 选择部署指南
 
 **Hy4.1-Flash** · [腾讯 Hy4.1 BF16 权重](https://modelscope.cn/models/Tencent-Hunyuan/Hy4.1-flash)
@@ -14,7 +23,7 @@
 - [Hy4 双卡指南 · TP2 MXFP4](sm89-hy4-flash/docs/PART1_TP2_MXFP4.md) — 2 × 48 GB，4 路文本并发。
 - [Hy4 四卡指南 · TP4 FP8](QUICKSTART.hy4.md) — 4 × 48 GB，8 路文本并发。
 
-四种配方的 API 模型名均为 `Hy4-Flash`，默认监听 `127.0.0.1:8075`。各自使用独立工作目录、签名密钥、核心和引擎。Hy4.1 两种配方可以共用一份官方 BF16 快照。多卡引擎为每个 rank 单独分配 Engram 就绪标记，修复多卡退出时的跨 CUDA 上下文等待问题。已有 Hy4.1 核心时，按卡数选择[双卡引擎升级](sm89-hy4-flash/docs/HY41_TP2.md#仅升级双卡引擎)或[四卡引擎升级](QUICKSTART.md#仅升级运行时)。
+以上各配方的 API 模型名均为 `Hy4-Flash`，默认监听 `127.0.0.1:8075`。各自使用独立工作目录、签名密钥、核心和引擎。Hy4.1 两种配方可以共用一份官方 BF16 快照。多卡引擎为每个 rank 单独分配 Engram 就绪标记，修复多卡退出时的跨 CUDA 上下文等待问题。已有 Hy4.1 核心时，按卡数选择[双卡引擎升级](sm89-hy4-flash/docs/HY41_TP2.md#仅升级双卡引擎)或[四卡引擎升级](QUICKSTART.md#仅升级运行时)。
 
 ## Hy4.1 双卡快速启动
 

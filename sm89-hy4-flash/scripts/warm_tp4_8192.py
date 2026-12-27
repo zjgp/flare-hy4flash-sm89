@@ -4,6 +4,7 @@ import os
 import random
 import time
 import urllib.request
+from hy41_client import auth_headers
 
 api = os.environ.get("HY4_API", "http://127.0.0.1:8075")
 client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -36,7 +37,7 @@ def main():
                     chat_template_kwargs=dict(reasoning_effort="no_think"))
         req = urllib.request.Request(api + "/v1/chat/completions",
                                      data=json.dumps(body, ensure_ascii=False).encode(),
-                                     headers={"Content-Type": "application/json"})
+                                     headers=auth_headers())
         with client.open(req, timeout=15) as res:
             result = json.load(res)
         if "36758294" not in result["choices"][0]["message"]["content"]:

@@ -418,3 +418,14 @@
          // The interval between accepted cuts is shared by every candidate inside it.
          let mut between: Option<((usize, usize), Option<u64>)> = None;
          for (endpoint, role) in candidates {
+--- a/helios/src/core/naming.rs
++++ b/helios/src/core/naming.rs
+@@ -114,7 +114,7 @@ pub const GB300_DEVICES: [u32; 9] = [
+ ];
+ 
+ const PCI_PLATFORMS: &[(&str, &[u32])] = &[
+-    ("ad102", &[0x2684]),
++    ("ad102", &[0x2684, 0x2702]),
+     ("ga100", &GA100_DEVICES),
+     ("ga102", &GA102_DEVICES),
+     ("ga103", &GA103_DEVICES),

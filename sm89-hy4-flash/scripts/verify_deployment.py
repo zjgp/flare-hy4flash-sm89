@@ -22,13 +22,14 @@ import time
 import urllib.request
 
 from PIL import Image
+from hy41_client import auth_headers
 
 
 def post_chat(base: str, payload: dict, timeout: int = 300) -> tuple[dict, float]:
     req = urllib.request.Request(
         f"{base}/v1/chat/completions",
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
+        headers=auth_headers(),
     )
     t0 = time.perf_counter()
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -41,7 +42,7 @@ def post_chat_stream(base: str, payload: dict, timeout: int = 600):
     req = urllib.request.Request(
         f"{base}/v1/chat/completions",
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
+        headers=auth_headers(),
     )
     t0 = time.perf_counter()
     t_first = None
@@ -96,7 +97,8 @@ def main():
     args = ap.parse_args()
 
     base = args.base_url.rstrip("/")
-    models = json.loads(urllib.request.urlopen(f"{base}/v1/models", timeout=10).read().decode())
+    request = urllib.request.Request(f"{base}/v1/models", headers=auth_headers())
+    models = json.loads(urllib.request.urlopen(request, timeout=10).read().decode())
     m = models["data"][0]
     model_id = m["id"]
     max_len = m.get("max_model_len", 0)

@@ -556,7 +556,7 @@ def _decode_direct_fc1_k128_kernel(
     H: tl.constexpr, I: tl.constexpr, TOPK: tl.constexpr,
     HAS_LIMIT: tl.constexpr, SWIGLU_LIMIT: tl.constexpr,
     BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
-    NUM_STAGES: tl.constexpr, EVICT_FIRST: tl.constexpr,
+    NUM_STAGES: tl.constexpr, EVICT_FIRST: tl.constexpr, SB: tl.constexpr,
 ):
     r = tl.program_id(0)
     nid = tl.program_id(1)
@@ -564,7 +564,7 @@ def _decode_direct_fc1_k128_kernel(
     e = tl.load(topk_ids_ptr + r).to(tl.int64)
     n_offs = nid * BLOCK_N + tl.arange(0, BLOCK_N)
     k_sub = tl.arange(0, BLOCK_K)
-    kb_sub = tl.arange(0, BLOCK_K // 128)
+    kb_sub = tl.arange(0, BLOCK_K // SB)
     x_base = x_ptr + tok.to(tl.int64) * stride_xm
     w_up = w13_ptr + e * stride_we + n_offs[:, None].to(tl.int64) * stride_wn
     w_gt = w_up + I * stride_wn
@@ -575,19 +575,19 @@ def _decode_direct_fc1_k128_kernel(
     acc_gt = tl.zeros((BLOCK_N,), dtype=tl.float32)
     for k0 in tl.range(0, H, BLOCK_K, num_stages=NUM_STAGES):
         xv = tl.load(x_base + k0 + k_sub).to(tl.float32)
-        xv_g = tl.reshape(xv, (1, BLOCK_K // 128, 128))
+        xv_g = tl.reshape(xv, (1, BLOCK_K // SB, SB))
         if EVICT_FIRST:
             wu = tl.load(w_up + k0 + k_sub[None, :], eviction_policy="evict_first").to(tl.float32)
-            su = tl.load(s_up + (k0 // 128) + kb_sub[None, :], eviction_policy="evict_first")
+            su = tl.load(s_up + (k0 // SB) + kb_sub[None, :], eviction_policy="evict_first")
             wg = tl.load(w_gt + k0 + k_sub[None, :], eviction_policy="evict_first").to(tl.float32)
-            sg = tl.load(s_gt + (k0 // 128) + kb_sub[None, :], eviction_policy="evict_first")
+            sg = tl.load(s_gt + (k0 // SB) + kb_sub[None, :], eviction_policy="evict_first")
         else:
             wu = tl.load(w_up + k0 + k_sub[None, :]).to(tl.float32)
-            su = tl.load(s_up + (k0 // 128) + kb_sub[None, :])
+            su = tl.load(s_up + (k0 // SB) + kb_sub[None, :])
             wg = tl.load(w_gt + k0 + k_sub[None, :]).to(tl.float32)
-            sg = tl.load(s_gt + (k0 // 128) + kb_sub[None, :])
-        acc_up += tl.sum(tl.sum(tl.reshape(wu, (BLOCK_N, BLOCK_K // 128, 128)) * xv_g, axis=2) * su, axis=1)
-        acc_gt += tl.sum(tl.sum(tl.reshape(wg, (BLOCK_N, BLOCK_K // 128, 128)) * xv_g, axis=2) * sg, axis=1)
+            sg = tl.load(s_gt + (k0 // SB) + kb_sub[None, :])
+        acc_up += tl.sum(tl.sum(tl.reshape(wu, (BLOCK_N, BLOCK_K // SB, SB)) * xv_g, axis=2) * su, axis=1)
+        acc_gt += tl.sum(tl.sum(tl.reshape(wg, (BLOCK_N, BLOCK_K // SB, SB)) * xv_g, axis=2) * sg, axis=1)
 
     gv = tl.minimum(acc_gt, SWIGLU_LIMIT) if HAS_LIMIT else acc_gt
     uv = tl.minimum(tl.maximum(acc_up, -SWIGLU_LIMIT), SWIGLU_LIMIT) if HAS_LIMIT else acc_up
@@ -600,14 +600,14 @@ def _decode_direct_fc2_k128_kernel(
     stride_hm, stride_we, stride_wn, stride_se, stride_sn, stride_rm,
     H: tl.constexpr, I: tl.constexpr,
     BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
-    NUM_STAGES: tl.constexpr, EVICT_FIRST: tl.constexpr,
+    NUM_STAGES: tl.constexpr, EVICT_FIRST: tl.constexpr, SB: tl.constexpr,
 ):
     r = tl.program_id(0)
     nid = tl.program_id(1)
     e = tl.load(topk_ids_ptr + r).to(tl.int64)
     n_offs = nid * BLOCK_N + tl.arange(0, BLOCK_N)
     k_sub = tl.arange(0, BLOCK_K)
-    kb_sub = tl.arange(0, BLOCK_K // 128)
+    kb_sub = tl.arange(0, BLOCK_K // SB)
     h_base = hid_ptr + r.to(tl.int64) * stride_hm
     w_base = w2_ptr + e * stride_we + n_offs[:, None].to(tl.int64) * stride_wn
     s_base = s2_ptr + e * stride_se + n_offs[:, None].to(tl.int64) * stride_sn
@@ -615,14 +615,14 @@ def _decode_direct_fc2_k128_kernel(
     acc = tl.zeros((BLOCK_N,), dtype=tl.float32)
     for k0 in tl.range(0, I, BLOCK_K, num_stages=NUM_STAGES):
         hv = tl.load(h_base + k0 + k_sub).to(tl.float32)
-        hv_g = tl.reshape(hv, (1, BLOCK_K // 128, 128))
+        hv_g = tl.reshape(hv, (1, BLOCK_K // SB, SB))
         if EVICT_FIRST:
             w = tl.load(w_base + k0 + k_sub[None, :], eviction_policy="evict_first").to(tl.float32)
-            sc = tl.load(s_base + (k0 // 128) + kb_sub[None, :], eviction_policy="evict_first")
+            sc = tl.load(s_base + (k0 // SB) + kb_sub[None, :], eviction_policy="evict_first")
         else:
             w = tl.load(w_base + k0 + k_sub[None, :]).to(tl.float32)
-            sc = tl.load(s_base + (k0 // 128) + kb_sub[None, :])
-        acc += tl.sum(tl.sum(tl.reshape(w, (BLOCK_N, BLOCK_K // 128, 128)) * hv_g, axis=2) * sc, axis=1)
+            sc = tl.load(s_base + (k0 // SB) + kb_sub[None, :])
+        acc += tl.sum(tl.sum(tl.reshape(w, (BLOCK_N, BLOCK_K // SB, SB)) * hv_g, axis=2) * sc, axis=1)
     tl.store(route_out_ptr + r.to(tl.int64) * stride_rm + n_offs, acc.to(tl.bfloat16))
 
 
@@ -633,7 +633,7 @@ def _decode_grouped_fc1_k128_kernel(
     stride_xm, stride_we, stride_wn, stride_se, stride_sn, stride_hm,
     H: tl.constexpr, I: tl.constexpr,
     HAS_LIMIT: tl.constexpr, SWIGLU_LIMIT: tl.constexpr,
-    BLOCK_N: tl.constexpr, MAX_M: tl.constexpr,
+    BLOCK_N: tl.constexpr, MAX_M: tl.constexpr, SB: tl.constexpr,
 ):
     tid = tl.program_id(0)
     nid = tl.program_id(1)
@@ -643,7 +643,7 @@ def _decode_grouped_fc1_k128_kernel(
     tstart = tl.load(tile_start_ptr + tid)
     tlen = tl.load(tile_len_ptr + tid)
     n_offs = nid * BLOCK_N + tl.arange(0, BLOCK_N)
-    k_sub = tl.arange(0, 128)
+    k_sub = tl.arange(0, SB)
     w_up = w13_ptr + e * stride_we + n_offs[:, None].to(tl.int64) * stride_wn
     w_gt = w_up + I * stride_wn
     s_up = s13_ptr + e * stride_se + n_offs.to(tl.int64) * stride_sn
@@ -654,8 +654,8 @@ def _decode_grouped_fc1_k128_kernel(
     toks = tl.load(sorted_tok_ptr + tstart + m_offs, mask=m_mask, other=0).to(tl.int64)
     acc_up = tl.zeros((MAX_M, BLOCK_N), dtype=tl.float32)
     acc_gt = tl.zeros((MAX_M, BLOCK_N), dtype=tl.float32)
-    for k0 in tl.range(0, H, 128, num_stages=2):
-        kb = k0 // 128
+    for k0 in tl.range(0, H, SB, num_stages=2):
+        kb = k0 // SB
         xm = tl.load(x_ptr + toks[:, None] * stride_xm + k0 + k_sub[None, :], mask=m_mask[:, None], other=0.0).to(tl.bfloat16)
         wu = tl.load(w_up + k0 + k_sub[None, :]).to(tl.bfloat16)
         su = tl.load(s_up + kb)
@@ -674,7 +674,7 @@ def _decode_grouped_fc2_k128_kernel(
     tile_expert_ptr, tile_start_ptr, tile_len_ptr, num_tiles_ptr, sorted_route_ptr,
     stride_hm, stride_we, stride_wn, stride_se, stride_sn, stride_rm,
     H: tl.constexpr, I: tl.constexpr,
-    BLOCK_N: tl.constexpr, MAX_M: tl.constexpr,
+    BLOCK_N: tl.constexpr, MAX_M: tl.constexpr, SB: tl.constexpr,
 ):
     tid = tl.program_id(0)
     nid = tl.program_id(1)
@@ -684,7 +684,7 @@ def _decode_grouped_fc2_k128_kernel(
     tstart = tl.load(tile_start_ptr + tid)
     tlen = tl.load(tile_len_ptr + tid)
     n_offs = nid * BLOCK_N + tl.arange(0, BLOCK_N)
-    k_sub = tl.arange(0, 128)
+    k_sub = tl.arange(0, SB)
     w_base = w2_ptr + e * stride_we + n_offs[:, None].to(tl.int64) * stride_wn
     s_base = s2_ptr + e * stride_se + n_offs.to(tl.int64) * stride_sn
 
@@ -692,8 +692,8 @@ def _decode_grouped_fc2_k128_kernel(
     m_mask = m_offs < tlen
     routes = tl.load(sorted_route_ptr + tstart + m_offs, mask=m_mask, other=0).to(tl.int64)
     accm = tl.zeros((MAX_M, BLOCK_N), dtype=tl.float32)
-    for k0 in tl.range(0, I, 128, num_stages=2):
-        kb = k0 // 128
+    for k0 in tl.range(0, I, SB, num_stages=2):
+        kb = k0 // SB
         hm = tl.load(hid_ptr + (tstart + m_offs[:, None]).to(tl.int64) * stride_hm + k0 + k_sub[None, :], mask=m_mask[:, None], other=0.0).to(tl.bfloat16)
         w = tl.load(w_base + k0 + k_sub[None, :]).to(tl.bfloat16)
         sc = tl.load(s_base + kb)
@@ -705,31 +705,31 @@ def _decode_grouped_fc2_k128_kernel(
 def _quant_act_k128_1pass_kernel(
     x_ptr, q_ptr, s_ptr,
     stride_xm, stride_qm, stride_sm,
-    K: tl.constexpr, BLOCK_K: tl.constexpr,
+    K: tl.constexpr, BLOCK_K: tl.constexpr, SB: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     rk = tl.arange(0, BLOCK_K)
     mask = rk < K
     x = tl.load(x_ptr + row * stride_xm + rk, mask=mask, other=0.0).to(tl.float32)
-    x_g = tl.reshape(x, (BLOCK_K // 128, 128))
+    x_g = tl.reshape(x, (BLOCK_K // SB, SB))
     amax = tl.max(tl.abs(x_g), axis=1)
     scale = tl.maximum(amax / 448.0, 1e-12)
     q = tl.reshape((x_g / scale[:, None]).to(tl.float8e4nv), (BLOCK_K,))
     tl.store(q_ptr + row * stride_qm + rk, q, mask=mask)
-    rg = tl.arange(0, BLOCK_K // 128)
-    tl.store(s_ptr + row * stride_sm + rg, scale, mask=rg < (K // 128))
+    rg = tl.arange(0, BLOCK_K // SB)
+    tl.store(s_ptr + row * stride_sm + rg, scale, mask=rg < (K // SB))
 
 
 @triton.jit
 def _quant_act_k128_tiled_kernel(
     x_ptr, q_ptr, s_ptr,
     M, stride_xm, stride_qm, stride_sm,
-    BLOCK_M: tl.constexpr,
+    BLOCK_M: tl.constexpr, SB: tl.constexpr,
 ):
     pid_m = tl.program_id(0)
     pid_k = tl.program_id(1)
     rm = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
-    rk = pid_k * 128 + tl.arange(0, 128)
+    rk = pid_k * SB + tl.arange(0, SB)
     m_mask = rm < M
     x = tl.load(x_ptr + rm[:, None].to(tl.int64) * stride_xm + rk[None, :], mask=m_mask[:, None], other=0.0).to(tl.float32)
     amax = tl.max(tl.abs(x), axis=1)
@@ -746,7 +746,7 @@ def _prefill_fc1_w8a8_k128_kernel(
     stride_xm, stride_xsm, stride_we, stride_wn, stride_se, stride_sn, stride_hm, stride_hsm,
     H: tl.constexpr, I: tl.constexpr,
     HAS_LIMIT: tl.constexpr, SWIGLU_LIMIT: tl.constexpr,
-    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, NUM_STAGES: tl.constexpr,
+    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, NUM_STAGES: tl.constexpr, SB: tl.constexpr,
 ):
     nid = tl.program_id(0)
     tid = tl.program_id(1)
@@ -760,7 +760,7 @@ def _prefill_fc1_w8a8_k128_kernel(
     m_mask = m_offs < tlen
     toks = tl.load(sorted_tok_ptr + tstart + m_offs, mask=m_mask, other=0).to(tl.int64)
     n_offs = nid * BLOCK_N + tl.arange(0, BLOCK_N)
-    k_offs = tl.arange(0, 128)
+    k_offs = tl.arange(0, SB)
 
     w_up = w13_ptr + e * stride_we + n_offs[:, None].to(tl.int64) * stride_wn
     w_gt = w_up + I * stride_wn
@@ -769,8 +769,8 @@ def _prefill_fc1_w8a8_k128_kernel(
 
     acc_up = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
     acc_gt = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
-    for k0 in tl.range(0, H, 128, num_stages=NUM_STAGES):
-        kb = k0 // 128
+    for k0 in tl.range(0, H, SB, num_stages=NUM_STAGES):
+        kb = k0 // SB
         xm = tl.load(xq_ptr + toks[:, None] * stride_xm + k0 + k_offs[None, :], mask=m_mask[:, None], other=0.0)
         xs = tl.load(xs_ptr + toks * stride_xsm + kb, mask=m_mask, other=0.0)
         wu = tl.load(w_up + k0 + k_offs[None, :])
@@ -796,7 +796,7 @@ def _prefill_fc2_w8a8_k128_noatomic_kernel(
     tile_expert_ptr, tile_start_ptr, tile_len_ptr, num_tiles_ptr, sorted_route_ptr, sorted_weight_ptr,
     stride_hm, stride_hsm, stride_we, stride_wn, stride_se, stride_sn, stride_ym,
     H: tl.constexpr, I: tl.constexpr,
-    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, NUM_STAGES: tl.constexpr,
+    BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, NUM_STAGES: tl.constexpr, SB: tl.constexpr,
 ):
     nid = tl.program_id(0)
     tid = tl.program_id(1)
@@ -811,14 +811,14 @@ def _prefill_fc2_w8a8_k128_noatomic_kernel(
     r_idx = tl.load(sorted_route_ptr + tstart + m_offs, mask=m_mask, other=0).to(tl.int64)
     rws = tl.load(sorted_weight_ptr + tstart + m_offs, mask=m_mask, other=0.0)
     n_offs = nid * BLOCK_N + tl.arange(0, BLOCK_N)
-    k_offs = tl.arange(0, 128)
+    k_offs = tl.arange(0, SB)
 
     w_base = w2_ptr + e * stride_we + n_offs[:, None].to(tl.int64) * stride_wn
     s_base = s2_ptr + e * stride_se + n_offs.to(tl.int64) * stride_sn
 
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
-    for k0 in tl.range(0, I, 128, num_stages=NUM_STAGES):
-        kb = k0 // 128
+    for k0 in tl.range(0, I, SB, num_stages=NUM_STAGES):
+        kb = k0 // SB
         hm = tl.load(hid_q_ptr + (tstart + m_offs[:, None]).to(tl.int64) * stride_hm + k0 + k_offs[None, :], mask=m_mask[:, None], other=0.0)
         hs = tl.load(hid_s_ptr + (tstart + m_offs).to(tl.int64) * stride_hsm + kb, mask=m_mask, other=0.0)
         w = tl.load(w_base + k0 + k_offs[None, :])
@@ -1007,12 +1007,12 @@ def _mxfp8_moe_sm89_k128_decode_direct_op(
         src_c, ids_c, w13, s13, hid,
         src_c.stride(0), w13.stride(0), w13.stride(1), s13.stride(0), s13.stride(1), hid.stride(0),
         H=H, I=I, TOPK=topk, HAS_LIMIT=has_limit, SWIGLU_LIMIT=lim_val,
-        BLOCK_N=bn1, BLOCK_K=bk1, NUM_STAGES=ns1, EVICT_FIRST=evict_first, num_warps=4,
+        BLOCK_N=bn1, BLOCK_K=bk1, NUM_STAGES=ns1, EVICT_FIRST=evict_first, SB=128, num_warps=4,
     )
     _decode_direct_fc2_k128_kernel[(R, H // bn2)](
         hid, ids_c, w2, s2, rout,
         hid.stride(0), w2.stride(0), w2.stride(1), s2.stride(0), s2.stride(1), rout.stride(0),
-        H=H, I=I, BLOCK_N=bn2, BLOCK_K=bk2, NUM_STAGES=2, EVICT_FIRST=evict_first, num_warps=2,
+        H=H, I=I, BLOCK_N=bn2, BLOCK_K=bk2, NUM_STAGES=2, EVICT_FIRST=evict_first, SB=128, num_warps=2,
     )
     bh = 128 if (H % 128 == 0) else 64
     _topk_reduce_kernel[(M, H // bh)](
@@ -1093,12 +1093,12 @@ def _mxfp8_moe_sm89_k128_decode_grouped_op(
         src_c, w13, s13, hid, tile_expert, tile_start, tile_len, num_tiles, sorted_tok,
         src_c.stride(0), w13.stride(0), w13.stride(1), s13.stride(0), s13.stride(1), hid.stride(0),
         H=H, I=I, HAS_LIMIT=has_limit, SWIGLU_LIMIT=lim_val,
-        BLOCK_N=bn1, MAX_M=block_m, num_warps=nw1,
+        BLOCK_N=bn1, MAX_M=block_m, SB=128, num_warps=nw1,
     )
     _decode_grouped_fc2_k128_kernel[(max_tiles, H // bn2)](
         hid, w2, s2, rout, tile_expert, tile_start, tile_len, num_tiles, sorted_route,
         hid.stride(0), w2.stride(0), w2.stride(1), s2.stride(0), s2.stride(1), rout.stride(0),
-        H=H, I=I, BLOCK_N=bn2, MAX_M=block_m, num_warps=nw2,
+        H=H, I=I, BLOCK_N=bn2, MAX_M=block_m, SB=128, num_warps=nw2,
     )
     bh = 128 if (H % 128 == 0) else 64
     _topk_reduce_kernel[(M, H // bh)](
@@ -1182,12 +1182,12 @@ def _mxfp8_moe_sm89_k128_prefill_op(
         bk_q = triton.next_power_of_2(H)
         _quant_act_k128_1pass_kernel[(M,)](
             src_c, xq, xs, src_c.stride(0), xq.stride(0), xs.stride(0),
-            K=H, BLOCK_K=bk_q, num_warps=4,
+            K=H, BLOCK_K=bk_q, SB=128, num_warps=4,
         )
     else:
         _quant_act_k128_tiled_kernel[(triton.cdiv(M, 32), H // 128)](
             src_c, xq, xs, M, src_c.stride(0), xq.stride(0), xs.stride(0),
-            BLOCK_M=32, num_warps=4,
+            BLOCK_M=32, SB=128, num_warps=4,
         )
 
     nw1 = 8 if block_m >= 64 else 4
@@ -1198,14 +1198,14 @@ def _mxfp8_moe_sm89_k128_prefill_op(
         xq.stride(0), xs.stride(0), w13.stride(0), w13.stride(1), s13.stride(0), s13.stride(1),
         hq.stride(0), hs.stride(0),
         H=H, I=I, HAS_LIMIT=has_limit, SWIGLU_LIMIT=lim_val,
-        BLOCK_M=block_m, BLOCK_N=128, NUM_STAGES=3, num_warps=nw1,
+        BLOCK_M=block_m, BLOCK_N=128, NUM_STAGES=3, SB=128, num_warps=nw1,
     )
     _prefill_fc2_w8a8_k128_noatomic_kernel[(H // 128, max_tiles)](
         hq, hs, w2, s2, y_route,
         tile_expert, tile_start, tile_len, num_tiles, sorted_route, sorted_weight,
         hq.stride(0), hs.stride(0), w2.stride(0), w2.stride(1), s2.stride(0), s2.stride(1),
         y_route.stride(0),
-        H=H, I=I, BLOCK_M=block_m, BLOCK_N=128, NUM_STAGES=2, num_warps=nw2,
+        H=H, I=I, BLOCK_M=block_m, BLOCK_N=128, NUM_STAGES=2, SB=128, num_warps=nw2,
     )
     bh = 256 if (H % 256 == 0) else 128
     _topk_reduce_bf16_noatomic_kernel[(M, H // bh)](
@@ -1216,6 +1216,268 @@ def _mxfp8_moe_sm89_k128_prefill_op(
 
 @_mxfp8_moe_sm89_k128_prefill_op.register_fake
 def _fake_mxfp8_moe_sm89_k128_prefill_op(
+    source, ids, route_weights, w13_u8, s13_u8, w2_u8, s2_u8, swiglu_limit, block_m,
+    xq, xs, hq, hs, y_route, out, counts, offsets, cursor, tile_offsets, num_tiles,
+    tile_expert, tile_start, tile_len, sorted_tok, sorted_route, sorted_weight,
+):
+    return None
+
+
+# --- K=64 Direct Decode custom op (M <= 32, zero-leak traced buffers) ---
+@torch.library.custom_op(
+    "flare::mxfp8_moe_sm89_k64_decode_direct",
+    mutates_args=("hid", "rout", "out"),
+)
+def _mxfp8_moe_sm89_k64_decode_direct_op(
+    source: torch.Tensor,
+    ids: torch.Tensor,
+    route_weights: torch.Tensor,
+    w13_u8: torch.Tensor,
+    s13_u8: torch.Tensor,
+    w2_u8: torch.Tensor,
+    s2_u8: torch.Tensor,
+    swiglu_limit: float,
+    hid: torch.Tensor,
+    rout: torch.Tensor,
+    out: torch.Tensor,
+) -> None:
+    M, H = int(source.shape[0]), int(source.shape[1])
+    if M == 0:
+        return
+    I = int(w2_u8.shape[2])
+    topk = int(ids.shape[1])
+    R = M * topk
+    w13 = w13_u8.view(torch.float8_e4m3fn)
+    w2 = w2_u8.view(torch.float8_e4m3fn)
+    s13 = s13_u8.view(torch.uint8).view(torch.float32)
+    s2 = s2_u8.view(torch.uint8).view(torch.float32)
+    ids_c = ids.contiguous()
+    wts_c = route_weights.contiguous()
+    src_c = source.contiguous()
+    has_limit = swiglu_limit > 0.0
+    lim_val = float(swiglu_limit) if has_limit else 0.0
+
+    bn1 = 8 if (I % 8 == 0) else 4
+    bk1 = 256 if (H % 256 == 0) else (128 if (H % 128 == 0) else 64)
+    bn2 = (16 if M <= 2 else 32) if (H % 32 == 0) else (16 if (H % 16 == 0) else 8)
+    bk2 = 128 if (I % 128 == 0) else (64 if (I % 64 == 0) else 32)
+    ns1 = 3 if M >= 12 else 2
+    evict_first = (M == 1)
+    _decode_direct_fc1_k128_kernel[(R, I // bn1)](
+        src_c, ids_c, w13, s13, hid,
+        src_c.stride(0), w13.stride(0), w13.stride(1), s13.stride(0), s13.stride(1), hid.stride(0),
+        H=H, I=I, TOPK=topk, HAS_LIMIT=has_limit, SWIGLU_LIMIT=lim_val,
+        BLOCK_N=bn1, BLOCK_K=bk1, NUM_STAGES=ns1, EVICT_FIRST=evict_first, SB=64, num_warps=4,
+    )
+    _decode_direct_fc2_k128_kernel[(R, H // bn2)](
+        hid, ids_c, w2, s2, rout,
+        hid.stride(0), w2.stride(0), w2.stride(1), s2.stride(0), s2.stride(1), rout.stride(0),
+        H=H, I=I, BLOCK_N=bn2, BLOCK_K=bk2, NUM_STAGES=2, EVICT_FIRST=evict_first, SB=64, num_warps=2,
+    )
+    bh = 128 if (H % 128 == 0) else 64
+    _topk_reduce_kernel[(M, H // bh)](
+        rout, wts_c, out,
+        rout.stride(0), wts_c.stride(0), out.stride(0),
+        H=H, TOPK=topk, BLOCK_H=bh, num_warps=4,
+    )
+
+
+@_mxfp8_moe_sm89_k64_decode_direct_op.register_fake
+def _fake_mxfp8_moe_sm89_k64_decode_direct_op(
+    source, ids, route_weights, w13_u8, s13_u8, w2_u8, s2_u8, swiglu_limit, hid, rout, out,
+):
+    return None
+
+
+# --- K=64 Grouped Decode custom op (33 <= M <= 64, zero-leak traced buffers) ---
+@torch.library.custom_op(
+    "flare::mxfp8_moe_sm89_k64_decode_grouped",
+    mutates_args=(
+        "hid", "rout", "out",
+        "counts", "offsets", "cursor", "tile_offsets", "num_tiles",
+        "tile_expert", "tile_start", "tile_len", "sorted_tok", "sorted_route", "sorted_weight",
+    ),
+)
+def _mxfp8_moe_sm89_k64_decode_grouped_op(
+    source: torch.Tensor,
+    ids: torch.Tensor,
+    route_weights: torch.Tensor,
+    w13_u8: torch.Tensor,
+    s13_u8: torch.Tensor,
+    w2_u8: torch.Tensor,
+    s2_u8: torch.Tensor,
+    swiglu_limit: float,
+    hid: torch.Tensor,
+    rout: torch.Tensor,
+    out: torch.Tensor,
+    counts: torch.Tensor,
+    offsets: torch.Tensor,
+    cursor: torch.Tensor,
+    tile_offsets: torch.Tensor,
+    num_tiles: torch.Tensor,
+    tile_expert: torch.Tensor,
+    tile_start: torch.Tensor,
+    tile_len: torch.Tensor,
+    sorted_tok: torch.Tensor,
+    sorted_route: torch.Tensor,
+    sorted_weight: torch.Tensor,
+) -> None:
+    M, H = int(source.shape[0]), int(source.shape[1])
+    if M == 0:
+        return
+    E = int(w13_u8.shape[0])
+    I = int(w2_u8.shape[2])
+    topk = int(ids.shape[1])
+    w13 = w13_u8.view(torch.float8_e4m3fn)
+    w2 = w2_u8.view(torch.float8_e4m3fn)
+    s13 = s13_u8.view(torch.uint8).view(torch.float32)
+    s2 = s2_u8.view(torch.uint8).view(torch.float32)
+    ids_c = ids.contiguous()
+    wts_c = route_weights.contiguous()
+    src_c = source.contiguous()
+    has_limit = swiglu_limit > 0.0
+    lim_val = float(swiglu_limit) if has_limit else 0.0
+
+    block_m = 16
+    max_tiles = int(tile_expert.shape[0])
+    bn1 = 64 if (I % 64 == 0) else 32
+    nw1 = 8 if bn1 == 64 else 4
+    bn2 = 128 if (H % 128 == 0) else 64
+    nw2 = 8 if bn2 == 128 else 4
+    _route_group_into(
+        ids_c, wts_c, E, block_m,
+        counts, offsets, cursor, tile_offsets, num_tiles,
+        tile_expert, tile_start, tile_len, sorted_tok, sorted_route, sorted_weight,
+    )
+    _decode_grouped_fc1_k128_kernel[(max_tiles, I // bn1)](
+        src_c, w13, s13, hid, tile_expert, tile_start, tile_len, num_tiles, sorted_tok,
+        src_c.stride(0), w13.stride(0), w13.stride(1), s13.stride(0), s13.stride(1), hid.stride(0),
+        H=H, I=I, HAS_LIMIT=has_limit, SWIGLU_LIMIT=lim_val,
+        BLOCK_N=bn1, MAX_M=block_m, SB=64, num_warps=nw1,
+    )
+    _decode_grouped_fc2_k128_kernel[(max_tiles, H // bn2)](
+        hid, w2, s2, rout, tile_expert, tile_start, tile_len, num_tiles, sorted_route,
+        hid.stride(0), w2.stride(0), w2.stride(1), s2.stride(0), s2.stride(1), rout.stride(0),
+        H=H, I=I, BLOCK_N=bn2, MAX_M=block_m, SB=64, num_warps=nw2,
+    )
+    bh = 128 if (H % 128 == 0) else 64
+    _topk_reduce_kernel[(M, H // bh)](
+        rout, wts_c, out,
+        rout.stride(0), wts_c.stride(0), out.stride(0),
+        H=H, TOPK=topk, BLOCK_H=bh, num_warps=4,
+    )
+
+
+@_mxfp8_moe_sm89_k64_decode_grouped_op.register_fake
+def _fake_mxfp8_moe_sm89_k64_decode_grouped_op(
+    source, ids, route_weights, w13_u8, s13_u8, w2_u8, s2_u8, swiglu_limit,
+    hid, rout, out, counts, offsets, cursor, tile_offsets, num_tiles,
+    tile_expert, tile_start, tile_len, sorted_tok, sorted_route, sorted_weight,
+):
+    return None
+
+
+# --- K=64 Prefill W8A8 NoAtomic custom op (M > 64, zero-leak traced buffers) ---
+@torch.library.custom_op(
+    "flare::mxfp8_moe_sm89_k64_prefill",
+    mutates_args=(
+        "xq", "xs", "hq", "hs", "y_route", "out",
+        "counts", "offsets", "cursor", "tile_offsets", "num_tiles",
+        "tile_expert", "tile_start", "tile_len", "sorted_tok", "sorted_route", "sorted_weight",
+    ),
+)
+def _mxfp8_moe_sm89_k64_prefill_op(
+    source: torch.Tensor,
+    ids: torch.Tensor,
+    route_weights: torch.Tensor,
+    w13_u8: torch.Tensor,
+    s13_u8: torch.Tensor,
+    w2_u8: torch.Tensor,
+    s2_u8: torch.Tensor,
+    swiglu_limit: float,
+    block_m: int,
+    xq: torch.Tensor,
+    xs: torch.Tensor,
+    hq: torch.Tensor,
+    hs: torch.Tensor,
+    y_route: torch.Tensor,
+    out: torch.Tensor,
+    counts: torch.Tensor,
+    offsets: torch.Tensor,
+    cursor: torch.Tensor,
+    tile_offsets: torch.Tensor,
+    num_tiles: torch.Tensor,
+    tile_expert: torch.Tensor,
+    tile_start: torch.Tensor,
+    tile_len: torch.Tensor,
+    sorted_tok: torch.Tensor,
+    sorted_route: torch.Tensor,
+    sorted_weight: torch.Tensor,
+) -> None:
+    M, H = int(source.shape[0]), int(source.shape[1])
+    if M == 0:
+        return
+    E = int(w13_u8.shape[0])
+    I = int(w2_u8.shape[2])
+    topk = int(ids.shape[1])
+    max_tiles = int(tile_expert.shape[0])
+
+    w13 = w13_u8.view(torch.float8_e4m3fn)
+    w2 = w2_u8.view(torch.float8_e4m3fn)
+    s13 = s13_u8.view(torch.uint8).view(torch.float32)
+    s2 = s2_u8.view(torch.uint8).view(torch.float32)
+    ids_c = ids.contiguous()
+    wts_c = route_weights.contiguous()
+    src_c = source.contiguous()
+    has_limit = swiglu_limit > 0.0
+    lim_val = float(swiglu_limit) if has_limit else 0.0
+
+    _route_group_into(
+        ids_c, wts_c, E, block_m,
+        counts, offsets, cursor, tile_offsets, num_tiles,
+        tile_expert, tile_start, tile_len, sorted_tok, sorted_route, sorted_weight,
+    )
+
+    if H <= 4096:
+        bk_q = triton.next_power_of_2(H)
+        _quant_act_k128_1pass_kernel[(M,)](
+            src_c, xq, xs, src_c.stride(0), xq.stride(0), xs.stride(0),
+            K=H, BLOCK_K=bk_q, SB=64, num_warps=4,
+        )
+    else:
+        _quant_act_k128_tiled_kernel[(triton.cdiv(M, 32), H // 64)](
+            src_c, xq, xs, M, src_c.stride(0), xq.stride(0), xs.stride(0),
+            BLOCK_M=32, SB=64, num_warps=4,
+        )
+
+    bn1 = 64 if (I % 64 == 0) else 32
+    bn2 = 128 if (H % 128 == 0) else 64
+    nw1 = 8 if block_m >= 64 else 4
+    nw2 = 4
+    _prefill_fc1_w8a8_k128_kernel[(I // bn1, max_tiles)](
+        xq, xs, w13, s13, hq, hs,
+        tile_expert, tile_start, tile_len, num_tiles, sorted_tok,
+        xq.stride(0), xs.stride(0), w13.stride(0), w13.stride(1), s13.stride(0), s13.stride(1),
+        hq.stride(0), hs.stride(0),
+        H=H, I=I, HAS_LIMIT=has_limit, SWIGLU_LIMIT=lim_val,
+        BLOCK_M=block_m, BLOCK_N=bn1, NUM_STAGES=3, SB=64, num_warps=nw1,
+    )
+    _prefill_fc2_w8a8_k128_noatomic_kernel[(H // bn2, max_tiles)](
+        hq, hs, w2, s2, y_route,
+        tile_expert, tile_start, tile_len, num_tiles, sorted_route, sorted_weight,
+        hq.stride(0), hs.stride(0), w2.stride(0), w2.stride(1), s2.stride(0), s2.stride(1),
+        y_route.stride(0),
+        H=H, I=I, BLOCK_M=block_m, BLOCK_N=bn2, NUM_STAGES=2, SB=64, num_warps=nw2,
+    )
+    bh = 256 if (H % 256 == 0) else 128
+    _topk_reduce_bf16_noatomic_kernel[(M, H // bh)](
+        y_route, out, y_route.stride(0), out.stride(0),
+        H=H, TOPK=topk, BLOCK_H=bh, num_warps=4,
+    )
+
+
+@_mxfp8_moe_sm89_k64_prefill_op.register_fake
+def _fake_mxfp8_moe_sm89_k64_prefill_op(
     source, ids, route_weights, w13_u8, s13_u8, w2_u8, s2_u8, swiglu_limit, block_m,
     xq, xs, hq, hs, y_route, out, counts, offsets, cursor, tile_offsets, num_tiles,
     tile_expert, tile_start, tile_len, sorted_tok, sorted_route, sorted_weight,
@@ -1240,11 +1502,26 @@ class Sm89FP8RoutedExperts:
         lim = getattr(act, "swiglu_limit", None)
         self._swiglu_limit = float(lim) if lim is not None else -1.0
         w2 = getattr(impl, "w2_fp4", None)
-        if isinstance(w2, torch.Tensor) and w2.ndim == 3:
+        s2 = getattr(impl, "w2_blockscale", None)
+        s13 = getattr(impl, "w1_blockscale", None)
+        self._k64 = False
+        self._k128 = False
+        if (
+            isinstance(w2, torch.Tensor) and w2.ndim == 3
+            and isinstance(s2, torch.Tensor) and isinstance(s13, torch.Tensor)
+            and sm89_prefill_fp8_moe_enabled()
+        ):
             H, I = int(w2.shape[1]), int(w2.shape[2])
-            self._k128 = bool(sm89_prefill_fp8_moe_enabled() and (H % 128 == 0) and (I % 128 == 0))
-        else:
-            self._k128 = False
+            if (
+                H % 64 == 0 and I % 64 == 0
+                and int(s2.shape[-1]) == I // 16 and int(s13.shape[-1]) == H // 16
+            ):
+                self._k64 = True
+            elif (
+                H % 128 == 0 and I % 128 == 0
+                and int(s2.shape[-1]) == I // 32 and int(s13.shape[-1]) == H // 32
+            ):
+                self._k128 = True
 
     def functional(self, *, session):
         self._functional = True
@@ -1252,7 +1529,7 @@ class Sm89FP8RoutedExperts:
 
     def __call__(self, source=None, ids=None, weights=None, **kwargs):
         impl = self.experts._impl
-        if not self._k128:
+        if not (self._k128 or self._k64):
             result = torch.ops.flare.mxfp8_moe_sm89(
                 source,
                 ids,
@@ -1274,6 +1551,16 @@ class Sm89FP8RoutedExperts:
         topk = int(ids.shape[1])
         dev = source.device
         R = M * topk
+        if self._k64:
+            sb = 64
+            decode_direct = torch.ops.flare.mxfp8_moe_sm89_k64_decode_direct
+            decode_grouped = torch.ops.flare.mxfp8_moe_sm89_k64_decode_grouped
+            prefill = torch.ops.flare.mxfp8_moe_sm89_k64_prefill
+        else:
+            sb = 128
+            decode_direct = torch.ops.flare.mxfp8_moe_sm89_k128_decode_direct
+            decode_grouped = torch.ops.flare.mxfp8_moe_sm89_k128_decode_grouped
+            prefill = torch.ops.flare.mxfp8_moe_sm89_k128_prefill
 
         if M == 0:
             result = torch.empty((0, H), dtype=source.dtype, device=dev)
@@ -1281,7 +1568,7 @@ class Sm89FP8RoutedExperts:
             hid = torch.empty((R, I), dtype=torch.bfloat16, device=dev)
             rout = torch.empty((R, H), dtype=torch.bfloat16, device=dev)
             result = torch.empty((M, H), dtype=source.dtype, device=dev)
-            torch.ops.flare.mxfp8_moe_sm89_k128_decode_direct(
+            decode_direct(
                 source, ids, weights,
                 impl.w1_fp4, impl.w1_blockscale, impl.w2_fp4, impl.w2_blockscale,
                 self._swiglu_limit,
@@ -1304,7 +1591,7 @@ class Sm89FP8RoutedExperts:
             sorted_tok = torch.empty((R,), dtype=torch.int32, device=dev)
             sorted_route = torch.empty((R,), dtype=torch.int32, device=dev)
             sorted_weight = torch.empty((R,), dtype=torch.float32, device=dev)
-            torch.ops.flare.mxfp8_moe_sm89_k128_decode_grouped(
+            decode_grouped(
                 source, ids, weights,
                 impl.w1_fp4, impl.w1_blockscale, impl.w2_fp4, impl.w2_blockscale,
                 self._swiglu_limit,
@@ -1316,9 +1603,9 @@ class Sm89FP8RoutedExperts:
             block_m = 32 if M <= 2048 else 64
             max_tiles = min(R, E) + R // block_m + 1
             xq = torch.empty((M, H), dtype=torch.float8_e4m3fn, device=dev)
-            xs = torch.empty((M, H // 128), dtype=torch.float32, device=dev)
+            xs = torch.empty((M, H // sb), dtype=torch.float32, device=dev)
             hq = torch.empty((R, I), dtype=torch.float8_e4m3fn, device=dev)
-            hs = torch.empty((R, I // 128), dtype=torch.float32, device=dev)
+            hs = torch.empty((R, I // sb), dtype=torch.float32, device=dev)
             y_route = torch.empty((R, H), dtype=torch.bfloat16, device=dev)
             result = torch.empty((M, H), dtype=source.dtype, device=dev)
             counts = torch.empty((E,), dtype=torch.int32, device=dev)
@@ -1332,7 +1619,7 @@ class Sm89FP8RoutedExperts:
             sorted_tok = torch.empty((R,), dtype=torch.int32, device=dev)
             sorted_route = torch.empty((R,), dtype=torch.int32, device=dev)
             sorted_weight = torch.empty((R,), dtype=torch.float32, device=dev)
-            torch.ops.flare.mxfp8_moe_sm89_k128_prefill(
+            prefill(
                 source, ids, weights,
                 impl.w1_fp4, impl.w1_blockscale, impl.w2_fp4, impl.w2_blockscale,
                 self._swiglu_limit, block_m,

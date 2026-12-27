@@ -1,0 +1,281 @@
+diff --git a/heliopause/src/export/core.rs b/heliopause/src/export/core.rs
+index dbca557..f5c2457 100644
+--- a/heliopause/src/export/core.rs
++++ b/heliopause/src/export/core.rs
+@@ -96,16 +96,20 @@ pub(crate) fn roles(index: &wire::ModelIndex) -> Result<Vec<Role>> {
+     if let Some(engram) = &index.engram {
+         for table in &engram.tables {
+             if table.shards.is_empty() {
+-                for scales in [false, true] {
++                let weights = table
++                    .weights
++                    .clone()
++                    .ok_or_else(|| invalid("embedding table lacks weights"))?;
++                result.push(Role {
++                    kind: 4,
++                    owner: None,
++                    span: weights,
++                });
++                if let Some(scales) = table.scales.clone() {
+                     result.push(Role {
+                         kind: 4,
+                         owner: None,
+-                        span: if scales {
+-                            table.scales.clone()
+-                        } else {
+-                            table.weights.clone()
+-                        }
+-                        .ok_or_else(|| invalid("embedding table lacks payload plane"))?,
++                        span: scales,
+                     });
+                 }
+             } else {
+@@ -118,16 +122,20 @@ pub(crate) fn roles(index: &wire::ModelIndex) -> Result<Vec<Role>> {
+                     if shard.rank as usize >= index.ranks.len() {
+                         return Err(invalid("embedding partition owner outside core ranks"));
+                     }
+-                    for scales in [false, true] {
++                    let weights = shard
++                        .weights
++                        .clone()
++                        .ok_or_else(|| invalid("embedding partition lacks weights"))?;
++                    result.push(Role {
++                        kind: 4,
++                        owner: Some(shard.rank as usize),
++                        span: weights,
++                    });
++                    if let Some(scales) = shard.scales.clone() {
+                         result.push(Role {
+                             kind: 4,
+                             owner: Some(shard.rank as usize),
+-                            span: if scales {
+-                                shard.scales.clone()
+-                            } else {
+-                                shard.weights.clone()
+-                            }
+-                            .ok_or_else(|| invalid("embedding partition lacks payload plane"))?,
++                            span: scales,
+                         });
+                     }
+                 }
+@@ -402,8 +410,13 @@ pub(crate) fn validate_ranks(
+             if let Some(engram) = &source.index.engram {
+                 for table in &engram.tables {
+                     if table.shards.is_empty() {
+-                        for span in [&table.weights, &table.scales] {
+-                            locate(&source.payload, span.as_ref().unwrap_or(&wire::Span::default()))?;
++                        let weights = table
++                            .weights
++                            .as_ref()
++                            .ok_or_else(|| invalid("embedding table lacks weights"))?;
++                        locate(&source.payload, weights)?;
++                        if let Some(scales) = &table.scales {
++                            locate(&source.payload, scales)?;
+                         }
+                     } else {
+                         if table.weights.is_some() || table.scales.is_some() {
+@@ -1495,7 +1508,7 @@ fn core_engram(
+     }
+ 
+     enum TablePlan {
+-        Shared { weights_idx: usize, scales_idx: usize },
++        Shared { weights_idx: usize, scales_idx: Option<usize> },
+         Partitioned(Vec<(u32, u64, u64, usize, usize)>),
+     }
+ 
+@@ -1507,21 +1520,20 @@ fn core_engram(
+                 .weights
+                 .as_ref()
+                 .ok_or_else(|| invalid("engram table lacks weights"))?;
+-            let scales_span = table
+-                .scales
+-                .as_ref()
+-                .ok_or_else(|| invalid("engram table lacks scales"))?;
+             let weights_idx = jobs.len();
+             jobs.push(PlaneJob {
+                 span: weights_span,
+                 staging_name: format!("engram-{index}-w.payload"),
+                 relative: format!("weights/engram-{index}-weights.safetensors"),
+             });
+-            let scales_idx = jobs.len();
+-            jobs.push(PlaneJob {
+-                span: scales_span,
+-                staging_name: format!("engram-{index}-s.payload"),
+-                relative: format!("weights/engram-{index}-scales.safetensors"),
++            let scales_idx = table.scales.as_ref().map(|scales_span| {
++                let job_index = jobs.len();
++                jobs.push(PlaneJob {
++                    span: scales_span,
++                    staging_name: format!("engram-{index}-s.payload"),
++                    relative: format!("weights/engram-{index}-scales.safetensors"),
++                });
++                job_index
+             });
+             plans.push(TablePlan::Shared {
+                 weights_idx,
+@@ -1639,10 +1651,13 @@ fn core_engram(
+                 scales_idx,
+             } => {
+                 let ((w_id, w_len, _), _) = &resolved[weights_idx];
+-                let ((s_id, s_len, _), _) = &resolved[scales_idx];
++                let scales = scales_idx.map(|scales_idx| {
++                    let ((s_id, s_len, _), _) = &resolved[scales_idx];
++                    use_of(s_id, *s_len)
++                });
+                 (
+                     Some(use_of(w_id, *w_len)),
+-                    Some(use_of(s_id, *s_len)),
++                    scales,
+                     Vec::new(),
+                 )
+             }
+diff --git a/helios/proto/core.proto b/helios/proto/core.proto
+index 18bf63a..dc1c12a 100644
+--- a/helios/proto/core.proto
++++ b/helios/proto/core.proto
+@@ -254,7 +254,7 @@ message Engram {
+ }
+ 
+ message EngramTable {
+-  enum Encoding { UNSPECIFIED = 0; FP8_E4M3_E8M0 = 1; NVFP4_E4M3_GLOBAL = 2; }
++  enum Encoding { UNSPECIFIED = 0; FP8_E4M3_E8M0 = 1; NVFP4_E4M3_GLOBAL = 2; BF16 = 3; }
+   uint32 layer = 1;
+   uint64 rows = 2;
+   uint32 embedding_width = 3;
+diff --git a/helios/proto/runtime_core.proto b/helios/proto/runtime_core.proto
+index 2271d0b..22efc87 100644
+--- a/helios/proto/runtime_core.proto
++++ b/helios/proto/runtime_core.proto
+@@ -672,7 +672,7 @@ message Engram {
+   repeated EngramTable tables = 4;
+ }
+ message EngramTable {
+-  enum Encoding { UNSPECIFIED = 0; FP8_E4M3_E8M0 = 1; NVFP4_E4M3_GLOBAL = 2; }
++  enum Encoding { UNSPECIFIED = 0; FP8_E4M3_E8M0 = 1; NVFP4_E4M3_GLOBAL = 2; BF16 = 3; }
+   uint32 layer = 1;
+   uint64 rows = 2;
+   uint32 embedding_width = 3;
+diff --git a/helios/src/core/schema.rs b/helios/src/core/schema.rs
+index c66f432..90fffe2 100644
+--- a/helios/src/core/schema.rs
++++ b/helios/src/core/schema.rs
+@@ -337,16 +337,28 @@ fn validate_engram(engram: &wire::Engram, ranks: u32, catalog: &Catalog) -> Resu
+     }
+     let roles = [wire::PayloadRole::Weights, wire::PayloadRole::TunedWeights];
+     for table in &engram.tables {
+-        if wire::engram_table::Encoding::try_from(table.encoding).map_or(true, |value| {
+-            value == wire::engram_table::Encoding::Unspecified
+-        }) {
++        let encoding = wire::engram_table::Encoding::try_from(table.encoding)
++            .map_err(|_| invalid("engram table has no encoding"))?;
++        if encoding == wire::engram_table::Encoding::Unspecified {
+             return Err(invalid("engram table has no encoding"));
+         }
++        let single_plane = encoding == wire::engram_table::Encoding::Bf16;
+         if table.rows == 0 || table.embedding_width == 0 {
+             return Err(invalid("engram table has no rows or width"));
+         }
+         bounded_name(&table.weight_buffer, 64, "engram weight buffer")?;
+-        bounded_name(&table.scale_buffer, 64, "engram scale buffer")?;
++        if single_plane {
++            if !table.scale_buffer.is_empty()
++                || table.scale_block != 0
++                || table.global_scale.to_bits() != 0
++            {
++                return Err(invalid(
++                    "single-plane engram table cannot carry scale metadata",
++                ));
++            }
++        } else {
++            bounded_name(&table.scale_buffer, 64, "engram scale buffer")?;
++        }
+         if !table.prefetch_buffer.is_empty() {
+             if table.request_buffer.is_empty() {
+                 return Err(invalid(
+@@ -383,11 +395,23 @@ fn validate_engram(engram: &wire::Engram, ranks: u32, catalog: &Catalog) -> Resu
+             return Err(invalid("engram hash head arrays disagree"));
+         }
+         if table.shards.is_empty() {
+-            for (plane, label) in [(&table.weights, "weights"), (&table.scales, "scales")] {
+-                let plane = plane
++            let weights = table
++                .weights
++                .as_ref()
++                .ok_or_else(|| invalid("engram table has no weights plane"))?;
++            catalog.check_use(weights, &roles)?;
++            if single_plane {
++                if table.scales.is_some() {
++                    return Err(invalid(
++                        "single-plane engram table cannot carry a scale plane",
++                    ));
++                }
++            } else {
++                let scales = table
++                    .scales
+                     .as_ref()
+-                    .ok_or_else(|| invalid(format!("engram table has no {label} plane")))?;
+-                catalog.check_use(plane, &roles)?;
++                    .ok_or_else(|| invalid("engram table has no scales plane"))?;
++                catalog.check_use(scales, &roles)?;
+             }
+         } else {
+             if table.weights.is_some() || table.scales.is_some() {
+@@ -408,11 +432,23 @@ fn validate_engram(engram: &wire::Engram, ranks: u32, catalog: &Catalog) -> Resu
+                 if end > table.rows {
+                     return Err(invalid("engram partition exceeds table rows"));
+                 }
+-                for (plane, label) in [(&shard.weights, "weights"), (&shard.scales, "scales")] {
+-                    let plane = plane
++                let weights = shard
++                    .weights
++                    .as_ref()
++                    .ok_or_else(|| invalid("engram partition has no weights plane"))?;
++                catalog.check_use(weights, &roles)?;
++                if single_plane {
++                    if shard.scales.is_some() {
++                        return Err(invalid(
++                            "single-plane engram partition cannot carry a scale plane",
++                        ));
++                    }
++                } else {
++                    let scales = shard
++                        .scales
+                         .as_ref()
+-                        .ok_or_else(|| invalid(format!("engram partition has no {label} plane")))?;
+-                    catalog.check_use(plane, &roles)?;
++                        .ok_or_else(|| invalid("engram partition has no scales plane"))?;
++                    catalog.check_use(scales, &roles)?;
+                 }
+             }
+         }
+diff --git a/helios/src/runtime_core/engram.rs b/helios/src/runtime_core/engram.rs
+index 38fe058..a1c19d4 100644
+--- a/helios/src/runtime_core/engram.rs
++++ b/helios/src/runtime_core/engram.rs
+@@ -28,22 +28,14 @@ pub(super) fn spans(
+     for table in index.engram.iter().flat_map(|e| &e.tables) {
+         validate_shards(table, world)?;
+         if table.shards.is_empty() {
+-            for span in [&table.weights, &table.scales] {
+-                result.push((
+-                    None,
+-                    span.as_ref()
+-                        .ok_or_else(|| invalid("missing table plane"))?,
+-                ));
++            for span in table.weights.iter().chain(table.scales.iter()) {
++                result.push((None, span));
+             }
+         } else {
+             for shard in &table.shards {
+                 if selected.is_none_or(|rank| rank == shard.rank as usize) {
+-                    for span in [&shard.weights, &shard.scales] {
+-                        result.push((
+-                            Some(shard.rank as usize),
+-                            span.as_ref()
+-                                .ok_or_else(|| invalid("missing table partition plane"))?,
+-                        ));
++                    for span in shard.weights.iter().chain(shard.scales.iter()) {
++                        result.push((Some(shard.rank as usize), span));
+                     }
+                 }
+             }

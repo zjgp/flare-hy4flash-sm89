@@ -1,18 +1,30 @@
 """One pass from the pinned BF16 model. No intermediate expert quantization."""
 
 from pathlib import Path
-import json, os, shutil, sys, torch
+import json, os, shutil, struct, sys, torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 from source import SIZES, source, REV
 from convert_hy4_to_mxfp4 import stream_engram_table_cuda
 
+BLOCK = 128
 meta = {"format": "pt", "expert_format": "sm89_fp8_e4m3_k128_f32", "scale_rule": "absmax_448", "source": REV}
 torch.set_num_threads(int(os.getenv("OMP_NUM_THREADS", "10")))
 
 
+def configure(k64):
+    global BLOCK, meta
+    BLOCK = 64 if k64 else 128
+    meta = {
+        "format": "pt",
+        "expert_format": f"sm89_fp8_e4m3_k{BLOCK}_f32",
+        "scale_rule": "absmax_448",
+        "source": REV,
+    }
+
+
 def encode(x):
-    x = x.float().reshape(*x.shape[:-1], -1, 128)
+    x = x.float().reshape(*x.shape[:-1], -1, BLOCK)
     s = (x.abs().amax(-1) / 448.0).clamp_min(1e-12)
     if not torch.isfinite(s).all():
         raise ValueError("invalid BF16 input")
@@ -20,7 +32,7 @@ def encode(x):
 
 
 def decode(v, s):
-    return (v.float().unflatten(-1, (-1, 128)) * s[..., None]).flatten(-2)
+    return (v.float().unflatten(-1, (-1, BLOCK)) * s[..., None]).flatten(-2)
 
 
 def error(a, b):
@@ -34,7 +46,7 @@ def signature(l, e=512):
         f"model.layers.{l}.mlp.experts._e{i}.{name}_proj.weight{suffix}": (dtype, [1536, width])
         for i in range(e)
         for name in ("gate", "up", "down")
-        for suffix, dtype, width in [("", "F8_E4M3", 1536), ("_scale", "F32", 12)]
+        for suffix, dtype, width in [("", "F8_E4M3", 1536), ("_scale", "F32", 1536 // BLOCK)]
     }
 
 
@@ -55,7 +67,7 @@ def convert(l, gu, dn, old=None):
     metrics = {}
     for name, x in zip(("gate", "up", "down"), (*gu.split(1536, dim=1), dn)):
         v = torch.empty(e, 1536, 1536, dtype=torch.float8_e4m3fn)
-        s = torch.empty(e, 1536, 12, dtype=torch.float32)
+        s = torch.empty(e, 1536, 1536 // BLOCK, dtype=torch.float32)
         for b in range(0, e, 8):
             q, t = encode(x[b : b + 8])
             v[b : b + 8].copy_(q)
@@ -93,13 +105,65 @@ def layer(src, wm, l, path, codec, metadata):
     return metrics
 
 
-def engram(src, wm, l, path):
+def stream_bf16_engram(src_path, name, dst_path, dst_name):
+    """Copy one large BF16 table as a single-tensor safetensors shard without loading it."""
+    with open(src_path, "rb") as f:
+        size = struct.unpack("<Q", f.read(8))[0]
+        header = json.loads(f.read(size))
+    spec = header[name]
+    if spec["dtype"] != "BF16":
+        raise ValueError(f"{name}: expected BF16, got {spec['dtype']}")
+    start, end = spec["data_offsets"]
+    nbytes = end - start
+    rows, cols = spec["shape"]
+    if cols != 96:
+        raise ValueError(f"{name}: expected 96 columns, got {cols}")
+    target_header = json.dumps(
+        {
+            "__metadata__": {"format": "pt"},
+            dst_name: {"dtype": "BF16", "shape": [rows, cols], "data_offsets": [0, nbytes]},
+        },
+        separators=(",", ":"),
+    ).encode()
+    target_header += b" " * (-len(target_header) % 8)
+    tmp = dst_path.with_suffix(".partial")
+    with (
+        open(src_path, "rb") as source_file,
+        open(tmp, "wb") as target_file,
+    ):
+        target_file.write(struct.pack("<Q", len(target_header)))
+        target_file.write(target_header)
+        source_file.seek(8 + size + start)
+        remaining = nbytes
+        while remaining:
+            chunk = source_file.read(min(64 << 20, remaining))
+            if not chunk:
+                raise ValueError(f"{name}: truncated source tensor")
+            target_file.write(chunk)
+            remaining -= len(chunk)
+    with open(tmp, "rb") as f:
+        assert struct.unpack("<Q", f.read(8))[0] == len(target_header)
+    tmp.replace(dst_path)
+    return rows
+
+
+def engram(src, wm, l, path, bf16=False):
     prefix = f"model.layers.{l}.engram_layer.multi_head_embedding."
     name = prefix + "embedding.weight"
     with safe_open(src / wm[name], framework="pt", device="cpu") as a:
         assert a.keys() == [name] and a.get_slice(name).get_dtype() == "BF16"
         rows, cols = a.get_slice(name).get_shape()
     assert cols == 96
+    if bf16:
+        out = prefix + "weight"
+        if not path.exists():
+            count = stream_bf16_engram(src / wm[name], name, path, out)
+            assert rows == count
+        with safe_open(path, framework="pt", device="cpu") as f:
+            assert set(f.keys()) == {out}
+            s = f.get_slice(out)
+            assert s.get_shape() == [rows, 96] and s.get_dtype() == "BF16"
+        return {out: path.name}
     if not path.exists():
         tmp = path.with_suffix(".partial")
         count, cos = stream_engram_table_cuda(
@@ -121,7 +185,10 @@ def engram(src, wm, l, path):
     return {prefix + k: path.name for k in ("weight", "scale")}
 
 
-def prepare(src, dst, fp4=False):
+def prepare(src, dst, fp4=False, k64=False):
+    if fp4 and k64:
+        raise ValueError("Choose either MXFP4 or K64 experts")
+    configure(k64)
     if fp4:
         from fp4 import experts as codec
 
@@ -144,7 +211,7 @@ def prepare(src, dst, fp4=False):
     if ready.exists():
         from verify_input import check_ready
 
-        check_ready(dst, fp4)
+        check_ready(dst, fp4, k64)
         return
     out = {}
     converted = set()
@@ -158,7 +225,7 @@ def prepare(src, dst, fp4=False):
         converted.update(f"model.layers.{l}.mlp.experts." + k for k in ("gate_up_proj", "down_proj"))
         print(metadata["expert_format"], l, "/ 41", flush=True)
     for l in (1, 11, 21, 31):
-        out.update(engram(src, wm, l, dst / f"model-engram-L{l:02}.safetensors"))
+        out.update(engram(src, wm, l, dst / f"model-engram-L{l:02}.safetensors", bf16=k64))
         converted.add(f"model.layers.{l}.engram_layer.multi_head_embedding.embedding.weight")
         print("Engram", l, flush=True)
     dense = {k: n for k, n in wm.items() if k not in converted}
@@ -177,7 +244,7 @@ def prepare(src, dst, fp4=False):
             tmp.replace(p)
         assert p.stat().st_size == SIZES[n]
     assert (
-        len(out) == (2136 if fp4 else 127842)
+        len(out) == (2136 if fp4 else (127838 if k64 else 127842))
         and len(set(out.values())) == 91
         and set(out.values()) == {p.name for p in dst.glob("*.safetensors")}
     )
@@ -188,4 +255,10 @@ def prepare(src, dst, fp4=False):
 
 
 if __name__ == "__main__":
-    prepare(Path(sys.argv[1]).resolve(), Path(os.environ["CKPT"]).resolve(), "--fp4" in sys.argv[2:])
+    args = sys.argv[2:]
+    prepare(
+        Path(sys.argv[1]).resolve(),
+        Path(os.environ["CKPT"]).resolve(),
+        "--fp4" in args,
+        "--k64" in args,
+    )

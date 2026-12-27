@@ -140,15 +140,16 @@ def verify(work, path, tp=4, *, max_width=3, fixed_tp2=False):
     from optimize_tp4_core import digest, sig_msg
 
     c, _ = load_proto_modules()
-    raw = path.read_bytes()
-    size, = struct.unpack_from("<Q", raw)
-    header = json.loads(raw[8:8+size])
-    a, b = header["flare.manifest"]["data_offsets"]
-    m = c.ProtectedCore.FromString(raw[8+size+a:8+size+b])
+    with path.open("rb") as f:
+        size, = struct.unpack("<Q", f.read(8))
+        header = json.loads(f.read(size))
+        a, b = header["flare.manifest"]["data_offsets"]
+        f.seek(8 + size + a)
+        m = c.ProtectedCore.FromString(f.read(b - a))
     pub = public_bytes(work)
     pk = Ed25519PublicKey.from_public_bytes(pub)
     require(m.version == 2 and digest(pub) == m.signer, "This core does not belong to the local publisher")
-    require(tp in (2, 4) and len(m.deployments) == 1 and len(m.ranks) == tp,
+    require(tp in (2, 4, 8) and len(m.deployments) == 1 and len(m.ranks) == tp,
             f"Expected one TP{tp} deployment")
     pk.verify(m.core_signature, sig_msg(m, 1, 0, m.core_body))
     core = c.CoreBody.FromString(m.core_body)
@@ -164,7 +165,7 @@ def verify(work, path, tp=4, *, max_width=3, fixed_tp2=False):
             f"Expected SM89 TP{tp} metadata")
     require([r.rank for r in deployment.ranks] == list(range(tp))
             and sorted(s.rank for s in m.ranks) == list(range(tp)), f"Missing TP{tp} rank")
-    require(max_width == 3 or (max_width == 5 and tp == 4), "Unknown verification width")
+    require(max_width == 3 or (max_width == 5 and tp in (4, 8)), "Unknown verification width")
     batches = (1, 2, 4) if tp == 2 else (1, 2, 4, 6, 8)
     require(not fixed_tp2 or (tp == 2 and max_width == 3), "Expected TP2 with two drafts")
     widths = (3,) if fixed_tp2 else tuple(range(1, max_width + 1))
@@ -187,13 +188,17 @@ def verify(work, path, tp=4, *, max_width=3, fixed_tp2=False):
 
 def preflight(tp):
     import torch
+    small = os.environ.get("HY41_MXFP4") == "1" or tp == 8
+    minimum_total = 31 if small else 47
+    minimum_free = 30 if small else 46
+    capacity = "at least 31 GiB" if small else "48 GiB"
     require(torch.cuda.device_count() == tp, f"Expose exactly {tp} GPUs using CUDA_VISIBLE_DEVICES")
     for i in range(tp):
         prop = torch.cuda.get_device_properties(i)
-        require((prop.major, prop.minor) == (8, 9) and prop.total_memory >= 47 * 2**30,
-                f"GPU {i} must be SM89 with 48 GiB")
+        require((prop.major, prop.minor) == (8, 9) and prop.total_memory >= minimum_total * 2**30,
+                f"GPU {i} must be SM89 with {capacity}")
         free, _ = torch.cuda.mem_get_info(i)
-        require(free >= 46 * 2**30, f"GPU {i} has only {free / 2**30:.2f} GiB free")
+        require(free >= minimum_free * 2**30, f"GPU {i} has only {free / 2**30:.2f} GiB free")
         require(all(torch.cuda.can_device_access_peer(i, j) for j in range(tp) if i != j),
                 f"GPU {i} lacks full peer access")
         print(f"GPU {i} {prop.name} {free/2**30:.2f} GiB free")
@@ -279,7 +284,7 @@ def build(work, source, tp):
 
 def main(action, source, parallel="4"):
     tp = int(parallel)
-    require(tp in (2, 4), "Choose TP2 or TP4")
+    require(tp in (2, 4, 8), "Choose TP2, TP4 or TP8")
     work = Path(os.environ["WORK_DIR"]).resolve()
     if action == "bench":
         os.execv(sys.executable, [sys.executable, str(SCRIPTS / "bench_tp4.py"), str(tp)])

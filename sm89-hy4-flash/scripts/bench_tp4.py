@@ -14,6 +14,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
+from hy41_client import auth_headers
 
 URL = "http://127.0.0.1:" + os.environ.get("FLARE_PORT", "8075")
 TOPICS = [
@@ -31,7 +32,7 @@ TOPICS = [
 def open_local(path, body=None):
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
-    req = urllib.request.Request(URL + path, data, {"Content-Type": "application/json"})
+    req = urllib.request.Request(URL + path, data, auth_headers())
     return client.open(req, timeout=300 if body else 5)
 
 
@@ -144,13 +145,14 @@ def main():
     if len(models) != 1 or models[0]["id"] != "Hy4-Flash":
         raise RuntimeError("Expected the dedicated Hy4-Flash endpoint")
     settings = models[0]["flare"]
-    if settings["max_concurrency"] != tp * 2 or settings["prefill_chunk_size"] != chunk:
+    expected_slots = 8 if tp == 8 else tp * 2
+    if settings["max_concurrency"] != expected_slots or settings["prefill_chunk_size"] != chunk:
         raise RuntimeError(f"Wrong service for TP{tp}. Check FLARE_PORT and the selected core")
     print("Hy4-Flash", settings["max_concurrency"], "slots, shared KV", models[0]["max_model_len"])
     if "1290" not in chat("计算 29*31 + 17*23，最后只写整数。", 2048, "high")[-1].replace(",", ""):
         raise RuntimeError("Arithmetic check failed")
     print("High arithmetic passed", flush=True)
-    for size in (1, tp, 2 * tp):
+    for size in (1, min(4, tp), min(8, tp * 2)):
         batch(size)
     for color, label in (("red", "红"), ("blue", "蓝")):
         buf = io.BytesIO()

@@ -1,0 +1,83 @@
+index b8f4362..9feb4dc 100644
+--- a/hyperflare_recipes/recipes/hy4_flash/bootstrap.py
++++ b/hyperflare_recipes/recipes/hy4_flash/bootstrap.py
+@@ -150,8 +150,8 @@ class PreparationConfig(BasePreparationConfig):
+             raise ValueError("--draft-head-quantization requires enabled learned speculation with positive draft depth")
+         if self.online_mxfp8_scope not in ("all", "draft", "draft-head"):
+             raise ValueError("Hy4-flash online MXFP8 scope must be 'all', 'draft', or 'draft-head'")
+-        if len(self.devices) not in (1, 2, 3, 4, 6) or any(type(d) is not int or d < 0 for d in self.devices):
+-            raise ValueError("Hy4-flash preparation requires TP in (1, 2, 3, 4, 6) CUDA devices")
++        if len(self.devices) not in (1, 2, 3, 4, 6, 8) or any(type(d) is not int or d < 0 for d in self.devices):
++            raise ValueError("Hy4-flash preparation requires TP in (1, 2, 3, 4, 6, 8) CUDA devices")
+         if self.expert_scale_compression not in (None, "csf"):
+             raise ValueError("Hy4-flash expert scale compression must be None or 'csf'")
+         if not PAGE_TOKENS <= self.context <= 1048576 or self.context % PAGE_TOKENS:
+index 020f222..1cc78aa 100644
+--- a/hyperflare_recipes/recipes/hy4_flash/recipe.py
++++ b/hyperflare_recipes/recipes/hy4_flash/recipe.py
+@@ -1,7 +1,7 @@
+ # SPDX-FileCopyrightText: Copyright (c) 2026 Flare community contributors
+ # SPDX-License-Identifier: Apache-2.0
+ 
+-"""Hy4-flash checkpoint declaration and SM89/SM120 TP=1/2/3/4/6 memory geometry."""
++"""Hy4-flash checkpoint declaration and SM89/SM120 TP=1/2/3/4/6/8 memory geometry."""
+ 
+ from __future__ import annotations
+ 
+@@ -30,7 +30,7 @@ _VISION_SLOT_BYTES = 16384 * 3072 * 2
+ 
+ # Non-expert weights (~10.1 GB with DFly2, ~9.0 GB without) are replicated across ranks to eliminate
+ # all 42 attention AllReduces over PCIe. Add the extra (1 - 1/world) replicated bytes to graph_bytes
+-# so the planner reserves exact per-rank device memory for TP2/3/4/6.
++# so the planner reserves exact per-rank device memory for TP2/3/4/6/8.
+ _REPLICATED_DFLY_BYTES_FULL = 10_100_000_000
+ _REPLICATED_PLAIN_BYTES_FULL = 9_000_000_000
+ _REPLICATED_DFLY_BYTES_SHARDED = 2_450_000_000
+@@ -60,12 +60,12 @@ def prepare(
+     core_storage=None,
+     ranks=None,
+ ):
+-    """Prepare the Hy4-flash graph catalog for TP=1/2/3/4/6 on SM89 or SM120."""
++    """Prepare the Hy4-flash graph catalog for TP=1/2/3/4/6/8 on SM89 or SM120."""
+     from ignition.preparation.rank_group import prepare_group
+     from .bootstrap import PreparationConfig, chat_template_asset, prepare_rank
+ 
+-    if plan.world_size not in (1, 2, 3, 4, 6):
+-        raise ValueError(f"Hy4-flash recipe supports TP in (1, 2, 3, 4, 6), got TP={plan.world_size}")
++    if plan.world_size not in (1, 2, 3, 4, 6, 8):
++        raise ValueError(f"Hy4-flash recipe supports TP in (1, 2, 3, 4, 6, 8), got TP={plan.world_size}")
+ 
+     if any(gpu.capability == (8, 9) for gpu in plan.gpus):
+         # Prevent RTX 4090 / 4090 D 4-stream copy-engine parking deadlocks before worker processes init CUDA.
+@@ -170,7 +170,7 @@ RECIPE = Recipe(
+                 vision_bytes=_VISION_BYTES,
+                 vision_slot_bytes=_VISION_SLOT_BYTES,
+             )
+-            for world in (1, 2, 3, 4, 6)
++            for world in (1, 2, 3, 4, 6, 8)
+         }
+     ),
+     plain_ranks=MappingProxyType(
+@@ -182,7 +182,7 @@ RECIPE = Recipe(
+                 vision_bytes=_VISION_BYTES,
+                 vision_slot_bytes=_VISION_SLOT_BYTES,
+             )
+-            for world in (1, 2, 3, 4, 6)
++            for world in (1, 2, 3, 4, 6, 8)
+         }
+     ),
+ )
+index d9e3477..f6891c9 100644
+--- a/hyperflare_recipes/recipes/hy4_flash/weights.py
++++ b/hyperflare_recipes/recipes/hy4_flash/weights.py
+@@ -224,8 +224,8 @@ class Hy4WeightLoader(DirectWeightLoader):
+         online_mxfp8: bool = False,
+         online_mxfp8_scope: str = "all",
+     ):
+-        if shard.world_size not in (1, 2, 3, 4, 6):
+-            raise ValueError(f"Hy4-flash recipe supports TP in (1, 2, 3, 4, 6), got TP={shard.world_size}")
++        if shard.world_size not in (1, 2, 3, 4, 6, 8):
++            raise ValueError(f"Hy4-flash recipe supports TP in (1, 2, 3, 4, 6, 8), got TP={shard.world_size}")
+         if expert_scale_compression not in (None, "csf"):
+             raise ValueError("Hy4-flash expert scale compression must be None or 'csf'")
+         if online_mxfp8_scope not in ("all", "draft", "draft-head"):

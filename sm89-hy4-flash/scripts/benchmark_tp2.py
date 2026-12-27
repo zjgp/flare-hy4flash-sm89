@@ -9,6 +9,7 @@ import urllib.request
 from pathlib import Path
 
 from verify_deployment import post_chat_stream
+from hy41_client import auth_headers
 
 
 def emit(**fields):
@@ -82,7 +83,8 @@ def main():
     if not (args.decode or args.prefill or args.expected):
         parser.error("select --decode, --prefill, --check-vision-prefetch or --check-compact")
     base = args.base_url.rstrip("/")
-    with urllib.request.urlopen(base + "/v1/models", timeout=10) as resp:
+    request = urllib.request.Request(base + "/v1/models", headers=auth_headers())
+    with urllib.request.urlopen(request, timeout=10) as resp:
         model = json.load(resp)["data"][0]
     config = model["flare"]
     window = model["max_model_len"]

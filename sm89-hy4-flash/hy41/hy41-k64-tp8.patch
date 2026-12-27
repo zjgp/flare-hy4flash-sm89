@@ -1,0 +1,445 @@
+diff --git a/hyperflare_recipes/components/weights.py b/hyperflare_recipes/components/weights.py
+index 54586dc..562d0e2 100644
+--- a/hyperflare_recipes/components/weights.py
++++ b/hyperflare_recipes/components/weights.py
+@@ -1284,9 +1284,22 @@ class DirectWeightLoader:
+         local, count = last - first, len(prefixes)
+         from .sm89_fp8_moe import sm89_prefill_fp8_moe_enabled
+         if (self.device.type != 'cuda' or torch.cuda.get_device_capability(self.device) != (8, 9)
+-            or not sm89_prefill_fp8_moe_enabled() or first % 128 or last % 128
+-            or count != 512 or hidden_size != 1536 or intermediate_size != 1536 or local != 384):
+-            raise ValueError("Hy4.1 direct FP8 requires SM89 TP4 + K128 kernels and aligned expert slices")
++            or not sm89_prefill_fp8_moe_enabled()
++            or count != 512 or hidden_size != 1536 or intermediate_size != 1536):
++            raise ValueError("Hy4.1 direct FP8 requires SM89 direct kernels and aligned expert slices")
++        probe = self._sources[f"{prefixes[0]}.up_proj.weight_scale"]
++        if probe.dtype != torch.float32:
++            raise ValueError(f"Hy4.1 direct FP8: expected FP32 scales, got {probe.dtype}")
++        if probe.shape == (intermediate_size, hidden_size // 64):
++            block = 64
++            if first % 64 or last % 64 or local <= 0:
++                raise ValueError("Hy4.1 K64 direct FP8 requires 64-aligned expert slices")
++        elif probe.shape == (intermediate_size, hidden_size // 128):
++            block = 128
++            if first % 128 or last % 128 or local != 384:
++                raise ValueError("Hy4.1 K128 direct FP8 requires TP4 and 128-aligned expert slices")
++        else:
++            raise ValueError(f"Hy4.1 direct FP8: unsupported scale geometry {tuple(probe.shape)}")
+         # No provenance is recorded: _record_fp4_expert_owner_provenance maps unchanged FP4 owners, and
+         # b12x swizzles the scale grids copied here, so these experts stay unprovenanced rather than
+         # claim a byte mapping that the retained owners do not have.
+@@ -1297,8 +1310,9 @@ class DirectWeightLoader:
+         w13 = persistent_empty((count, 2 * local, hidden_size), dtype=torch.float8_e4m3fn, device=self.device)
+         w2 = persistent_empty((count, hidden_size, local), dtype=torch.float8_e4m3fn, device=self.device)
+         _alloc_s = persistent_empty if (self.device.type == "cuda" and torch.cuda.get_device_capability(self.device)[0] < 9) else torch.empty
+-        s13 = _alloc_s((count, 2 * local, hidden_size // 32), dtype=torch.uint8, device=self.device)
+-        s2 = _alloc_s((count, hidden_size, local // 32), dtype=torch.uint8, device=self.device)
++        scale_bytes = 32 if block == 128 else 16
++        s13 = _alloc_s((count, 2 * local, hidden_size // scale_bytes), dtype=torch.uint8, device=self.device)
++        s2 = _alloc_s((count, hidden_size, local // scale_bytes), dtype=torch.uint8, device=self.device)
+         for index, prefix in enumerate(prefixes):
+             for projection, values, scales in (
+                 ("up_proj", w13[index, :local], s13[index, :local]),
+@@ -1311,18 +1325,36 @@ class DirectWeightLoader:
+                                  else (intermediate_size, hidden_size))
+                 if source.dtype != torch.float8_e4m3fn or source.shape != (rows, columns):
+                     raise ValueError(f"{prefix}.{projection}: MXFP8 weight geometry or dtype mismatch")
+-                if scale.dtype != torch.float32 or scale.shape != (rows, columns // 128):
+-                    raise ValueError(f"{prefix}.{projection}: expected direct K128 FP32 scales")
++                if scale.dtype != torch.float32 or scale.shape != (rows, columns // block):
++                    raise ValueError(f"{prefix}.{projection}: expected direct K{block} FP32 scales")
+                 self._copy(values, source[:, first:last] if projection == "down_proj" else source[first:last])
+                 # b12x routes by original metadata itemsize. Keep F32 at both ends;
+                 # only the canonical destination storage has the raw byte view.
+-                source_scales = scale[:, first // 128:last // 128] if projection == "down_proj" else scale[first:last]
++                source_scales = scale[:, first // block:last // block] if projection == "down_proj" else scale[first:last]
+                 self._copy(scales.view(torch.float32), source_scales)
+         self._session.flush()
+         ones = persistent_copy(torch.ones(count, dtype=torch.float32, device=self.device))
+-        prepared = moe.prepare_weights(plan=plan, weights=moe.PackedWeights(
+-            w13=w13, w2=w2, w13_block_scales=s13, w2_block_scales=s2,
+-            w13_global_scales=ones, w2_global_scales=ones), allocate=persistent_empty)
++        if block == 64:
++            # K64 F32 scales need twice the K128 storage and do not satisfy the
++            # b12x MXFP8 K32 grid prepared below; SM89 consumes them directly.
++            from types import SimpleNamespace
++            from b12x.moe.fused_moe import _impl as b12x_impl
++
++            value = SimpleNamespace(
++                w13=w13, w2=w2, w13_scale=s13, w2_scale=s2,
++                w13_global_scale=ones, w2_global_scale=ones,
++                num_experts=count, hidden_size=hidden_size, intermediate_size=local,
++            )
++            representation = b12x_impl._PreparedWeightRepresentation(
++                quant_mode="w8a8_mx", layout=b12x_impl.PreparedWeightLayout.SOURCE_NATIVE, value=value)
++            prepared = moe.PreparedExperts(plan=plan, _impl=b12x_impl.B12XFP4ExpertWeights(
++                plan=plan._impl, a1_gscale=ones, w1_fp4=w13, w1_blockscale=s13, w1_alphas=ones,
++                a2_gscale=ones, w2_fp4=w2, w2_blockscale=s2, w2_alphas=ones,
++                representation=representation, immutable_input_scales=False))
++        else:
++            prepared = moe.prepare_weights(plan=plan, weights=moe.PackedWeights(
++                w13=w13, w2=w2, w13_block_scales=s13, w2_block_scales=s2,
++                w13_global_scales=ones, w2_global_scales=ones), allocate=persistent_empty)
+         # The SM89 kernel consumes unmodified, row-major byte views; never requantize.
+         for field, owner in (("w1_fp4",w13),("w2_fp4",w2),("w1_blockscale",s13),("w2_blockscale",s2)):
+             view = getattr(prepared._impl, field)
+diff --git a/hyperflare_recipes/recipes/hy4_flash/bootstrap.py b/hyperflare_recipes/recipes/hy4_flash/bootstrap.py
+index 9feb4dc..73cf8a9 100644
+--- a/hyperflare_recipes/recipes/hy4_flash/bootstrap.py
++++ b/hyperflare_recipes/recipes/hy4_flash/bootstrap.py
+@@ -326,7 +326,7 @@ def prepare_rank(
+         collective = prefill_collective = vocabulary_collective = draft_vocabulary_collective = embedding_collective = None
+         if group is not None:
+             ipc = None if core_storage is None else core_storage.peer_storage
+-            ar_hidden = 3072 if world_size in (2, 4) else 1536
++            ar_hidden = 3072 if world_size in (2, 4, 8) else 1536
+             ar_tokens = max(config.decode_tokens, 256)
+             collective = create_all_reduce_runtime(group, device, max_tokens=ar_tokens, hidden_size=ar_hidden, ipc=ipc)
+             dma_tokens = ((config.prefill_chunk_size * 6 + 4) // 5 + 63) // 64 * 64
+diff --git a/hyperflare_recipes/recipes/hy4_flash/decoder.py b/hyperflare_recipes/recipes/hy4_flash/decoder.py
+index 0becadb..17e572d 100644
+--- a/hyperflare_recipes/recipes/hy4_flash/decoder.py
++++ b/hyperflare_recipes/recipes/hy4_flash/decoder.py
+@@ -95,14 +95,15 @@ class Scratch:
+                 rows,
+                 max_query_tokens,
+                 device,
+-                swa_heads=SWA_HEADS // shard.world_size if shard.world_size in (2, 4) else SWA_HEADS,
+-                sparse_heads=SPARSE_HEADS // shard.world_size if shard.world_size in (2, 4) else SPARSE_HEADS,
++                swa_heads=SWA_HEADS // shard.world_size if shard.world_size in (2, 4, 8) else SWA_HEADS,
++                sparse_heads=((SPARSE_HEADS // shard.world_size + 7) // 8 * 8
++                              if shard.world_size in (2, 4, 8) else SPARSE_HEADS),
+             ),
+             moe=MoEScratch.allocate(
+                 tokens,
+                 device,
+-                dense_width=13824 // shard.world_size if shard.world_size in (2, 4) else 13824,
+-                shared_dim=1536 // shard.world_size if shard.world_size in (2, 4) else 1536,
++                dense_width=13824 // shard.world_size if shard.world_size in (2, 4, 8) else 13824,
++                shared_dim=1536 // shard.world_size if shard.world_size in (2, 4, 8) else 1536,
+             ),
+             hidden=zeros(samples, HIDDEN_SIZE),
+             local_logits=zeros(samples, local_vocab, dtype=resolved_logits_dtype),
+diff --git a/hyperflare_recipes/recipes/hy4_flash/engram.py b/hyperflare_recipes/recipes/hy4_flash/engram.py
+index e837add..9e49405 100644
+--- a/hyperflare_recipes/recipes/hy4_flash/engram.py
++++ b/hyperflare_recipes/recipes/hy4_flash/engram.py
+@@ -48,6 +48,10 @@ from .config import (
+ 
+ ENGRAM_FP8_SCALE_BLOCK = 32
+ ENGRAM_FP8_SCALE_BYTES = ENGRAM_HEAD_DIM // ENGRAM_FP8_SCALE_BLOCK  # 3
++ENGRAM_BF16_ROW_BYTES = ENGRAM_HEAD_DIM * 2
++# Preparation-time delivery still names a scale buffer. BF16 kernels ignore it,
++# and core metadata omits it so the runtime allocates a single weight plane.
++ENGRAM_BF16_SCALE_BYTES = 1
+ ENGRAM_NVFP4_ROW_BYTES = ENGRAM_HEAD_DIM // 2  # 48
+ ENGRAM_NVFP4_SCALE_BLOCK = 16
+ ENGRAM_NVFP4_SCALE_BYTES = ENGRAM_HEAD_DIM // ENGRAM_NVFP4_SCALE_BLOCK  # 6
+@@ -163,13 +167,34 @@ class Tables:
+ 
+                 w_name = f"model.layers.{layer}.engram_layer.multi_head_embedding.weight"
+                 s_name = f"model.layers.{layer}.engram_layer.multi_head_embedding.scale"
+-                if w_name not in manifest.tensors or s_name not in manifest.tensors:
++                if w_name not in manifest.tensors:
+                     raise ValueError(
+-                        f"{w_name} / {s_name} missing; convert BF16 Engram tables with scripts/quantize_hy4_flash_nvfp4.py"
++                        f"{w_name} missing; convert BF16 Engram tables with scripts/quantize_hy4_flash_nvfp4.py"
+                     )
+                 w_meta = manifest.tensors[w_name]
+-                s_meta = manifest.tensors[s_name]
+-                if w_meta.dtype == "F8_E4M3":
++                s_meta = manifest.tensors.get(s_name)
++                if w_meta.dtype == "BF16":
++                    encoding = "BF16"
++                    row_bytes = ENGRAM_BF16_ROW_BYTES
++                    scale_bytes = ENGRAM_BF16_SCALE_BYTES
++                    scale_block = 0
++                    global_scale = None
++                    if w_meta.shape != (rows, ENGRAM_HEAD_DIM) or s_meta is not None:
++                        raise ValueError(
++                            f"{w_name}: expected BF16 ({rows}, {ENGRAM_HEAD_DIM}) without a scale tensor, "
++                            f"got {w_meta.dtype} {w_meta.shape}"
++                            + (f" + {s_meta.dtype} {s_meta.shape}" if s_meta is not None else "")
++                        )
++                    # The native preparation catalog requires a second plane. Its bytes
++                    # are never read by the BF16 head kernel and are excluded from core metadata.
++                    s_source = FileSource(
++                        manifest.snapshot / w_meta.shard, w_meta.offset, rows * scale_bytes
++                    )
++                elif w_meta.dtype == "F8_E4M3":
++                    if s_meta is None:
++                        raise ValueError(
++                            f"{s_name} missing; convert BF16 Engram tables with scripts/quantize_hy4_flash_nvfp4.py"
++                        )
+                     encoding = "FP8_E4M3_E8M0"
+                     row_bytes = ENGRAM_HEAD_DIM
+                     scale_bytes = ENGRAM_FP8_SCALE_BYTES
+@@ -180,7 +205,12 @@ class Tables:
+                             f"{w_name}: expected F8_E4M3 ({rows}, {row_bytes}) + F8_E8M0 ({rows}, {scale_bytes}), "
+                             f"got {w_meta.dtype} {w_meta.shape} + {s_meta.dtype} {s_meta.shape}"
+                         )
++                    s_source = FileSource(manifest.snapshot / s_meta.shard, s_meta.offset, rows * scale_bytes)
+                 elif w_meta.dtype == "U8":
++                    if s_meta is None:
++                        raise ValueError(
++                            f"{s_name} missing; convert BF16 Engram tables with scripts/quantize_hy4_flash_nvfp4.py"
++                        )
+                     encoding = "NVFP4_E4M3_GLOBAL"
+                     row_bytes = ENGRAM_NVFP4_ROW_BYTES
+                     scale_bytes = ENGRAM_NVFP4_SCALE_BYTES
+@@ -201,9 +231,10 @@ class Tables:
+                     global_scale = float(gs_t.item())
+                     if not (np.isfinite(global_scale) and global_scale > 0.0):
+                         raise ValueError(f"{gs_name}: global scale must be positive finite, got {global_scale}")
++                    s_source = FileSource(manifest.snapshot / s_meta.shard, s_meta.offset, rows * scale_bytes)
+                 else:
+                     raise ValueError(
+-                        f"{w_name}: unsupported Engram table dtype {w_meta.dtype}; expected F8_E4M3 or U8"
++                        f"{w_name}: unsupported Engram table dtype {w_meta.dtype}; expected BF16, F8_E4M3 or U8"
+                     )
+ 
+                 encodings_seen.add(encoding)
+@@ -223,7 +254,7 @@ class Tables:
+                 )
+                 sources[layer] = (
+                     FileSource(manifest.snapshot / w_meta.shard, w_meta.offset, rows * row_bytes),
+-                    FileSource(manifest.snapshot / s_meta.shard, s_meta.offset, rows * scale_bytes),
++                    s_source,
+                 )
+                 inputs[layer] = EngramInputs.allocate(
+                     tokens,
+@@ -295,7 +326,7 @@ class Tables:
+         }
+ 
+     def export_metadata(self) -> dict:
+-        """Runtime-core protobuf metadata describing the 4 FP8_E4M3_E8M0 or NVFP4_E4M3_GLOBAL Engram tables."""
++        """Runtime-core protobuf metadata describing the 4 BF16/FP8/NVFP4 Engram tables."""
+         tables = []
+         orders = [order for order in range(2, ENGRAM_MAX_NGRAM + 1) for _ in range(ENGRAM_HEADS_PER_NGRAM)]
+         for spec in self.specs:
+@@ -307,12 +338,10 @@ class Tables:
+                 scale_block=spec.scale_block,
+                 encoding=spec.encoding,
+                 weight_buffer=f"engram_{spec.layer}_weights",
+-                scale_buffer=f"engram_{spec.layer}_scales",
+                 hash_buffer=f"engram_{spec.layer}_hashes",
+                 ready_event=f"engram_{spec.layer}_ready",
+                 request_buffer=f"engram_{spec.layer}_requests",
+                 weights=[dict(path=str(w_src.path), offset=w_src.offset, nbytes=w_src.nbytes)],
+-                scales=[dict(path=str(s_src.path), offset=s_src.offset, nbytes=s_src.nbytes)],
+                 hash=dict(
+                     method="XOR_MODULO",
+                     orders=orders,
+@@ -321,6 +350,9 @@ class Tables:
+                     offsets=list(spec.offsets),
+                 ),
+             )
++            if spec.encoding != "BF16":
++                entry["scale_buffer"] = f"engram_{spec.layer}_scales"
++                entry["scales"] = [dict(path=str(s_src.path), offset=s_src.offset, nbytes=s_src.nbytes)]
+             if spec.global_scale is not None:
+                 entry["global_scale"] = spec.global_scale
+             tables.append(entry)
+@@ -498,12 +530,18 @@ def _wait_ready_fake(
+ 
+ 
+ @triton.jit
+-def _head_kernel(W, Scale, Hash, Gain, Lut, Out, GLOBAL: tl.constexpr, NVFP4: tl.constexpr,
+-                 D: tl.constexpr, HEADS: tl.constexpr, ROWS: tl.constexpr):
++def _head_kernel(W, Scale, Hash, Gain, Lut, Out, GLOBAL: tl.constexpr, BF16: tl.constexpr,
++                 NVFP4: tl.constexpr, D: tl.constexpr, HEADS: tl.constexpr, ROWS: tl.constexpr):
+     row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+     col = tl.arange(0, 128)
+     valid = col[None, :] < D
+-    if NVFP4:
++    if BF16:
++        lo = tl.load(W + row[:, None] * (D * 2) + col[None, :] * 2, valid, 0)
++        hi = tl.load(W + row[:, None] * (D * 2) + col[None, :] * 2 + 1, valid, 0)
++        bits = lo.to(tl.int16) | (hi.to(tl.int16) << 8)
++        value = bits.to(tl.bfloat16, bitcast=True).to(tl.float32)
++        scale = 1.0
++    elif NVFP4:
+         byte = tl.load(W + row[:, None] * (D // 2) + col[None, :] // 2, valid, 0)
+         idx = (byte >> ((col[None, :] % 2) * 4)) & 15
+         value = tl.load(Lut + idx)
+@@ -533,32 +571,34 @@ def _head_kernel(W, Scale, Hash, Gain, Lut, Out, GLOBAL: tl.constexpr, NVFP4: tl
+ 
+ @torch.library.custom_op("flare::hy4_engram_heads", mutates_args=())
+ def _decode_heads_op(weights: torch.Tensor, scales: torch.Tensor, hashes: torch.Tensor,
+-                  gains: torch.Tensor, lut: torch.Tensor | None, global_scale: float, rows: int) -> torch.Tensor:
++                  gains: torch.Tensor, lut: torch.Tensor | None, global_scale: float, rows: int,
++                  bf16: bool) -> torch.Tensor:
+     tokens, heads = hashes.shape
+     width = gains.shape[1]
+     out = torch.empty((tokens, heads * width), dtype=torch.bfloat16, device=weights.device)
+-    _dispatch_heads(weights, scales, hashes, gains, lut, out, global_scale, rows)
++    _dispatch_heads(weights, scales, hashes, gains, lut, out, global_scale, rows, bf16=bf16)
+     return out
+ 
+ 
+ @_decode_heads_op.register_fake
+-def _decode_heads_fake(weights, scales, hashes, gains, lut, global_scale, rows):
++def _decode_heads_fake(weights, scales, hashes, gains, lut, global_scale, rows, bf16):
+     return weights.new_empty((hashes.shape[0], hashes.shape[1] * gains.shape[1]), dtype=torch.bfloat16)
+ 
+ 
+-def _dispatch_heads(weights, scales, hashes, gains, lut, out, global_scale, rows, *, warmup=False):
++def _dispatch_heads(weights, scales, hashes, gains, lut, out, global_scale, rows, *, bf16=False, warmup=False):
+     tokens, heads = hashes.shape
+     grid = (tokens * heads // rows,)
+-    args = (weights, scales, hashes, gains, lut, out, global_scale, lut is not None, gains.shape[1], heads, rows)
++    args = (weights, scales, hashes, gains, lut, out, global_scale, bf16, lut is not None,
++            gains.shape[1], heads, rows)
+     if warmup:
+         warmup_triton(_head_kernel, args, grid, enable_fp_fusion=False)._init_handles()
+     else:
+         _head_kernel[grid](*args, enable_fp_fusion=False)
+ 
+ 
+-def _decode_heads(weights, scales, hashes, gains, lut, global_scale):
++def _decode_heads(weights, scales, hashes, gains, lut, global_scale, *, bf16=False):
+     rows = ENGRAM_HEADS if hashes.shape[0] > 64 else 1
+-    return _decode_heads_op(weights, scales, hashes, gains, lut, global_scale, rows)
++    return _decode_heads_op(weights, scales, hashes, gains, lut, global_scale, rows, bf16)
+ 
+ 
+ @triton.jit
+@@ -709,7 +749,7 @@ class PreparedEngram:
+         if not isinstance(source, torch._subclasses.FakeTensor):
+             _dispatch_heads(self.weights_buf, self.scales_buf, self.hashes_buf, self.head_norms, self.fp4_lut,
+                             scratch.embeddings, self.global_scale or 1.0, ENGRAM_HEADS if tokens > 64 else 1,
+-                            warmup=True)
++                            bf16=self.encoding == "BF16", warmup=True)
+             if self.kv_proj is None:
+                 keys, values = source, scratch.value_proj
+             else:
+@@ -735,7 +775,7 @@ class PreparedEngram:
+         )
+ 
+         flat_emb = _decode_heads(self.weights_buf, self.scales_buf, self.hashes_buf, self.head_norms,
+-                                 self.fp4_lut, self.global_scale or 1.0)
++                                 self.fp4_lut, self.global_scale or 1.0, bf16=self.encoding == "BF16")
+ 
+         if self.kv_proj is not None:
+             kv = self.kv_proj(flat_emb).view(tokens, HC_MULT + 1, HIDDEN_SIZE)
+diff --git a/hyperflare_recipes/recipes/hy4_flash/recipe.py b/hyperflare_recipes/recipes/hy4_flash/recipe.py
+index 1cc78aa..fcc9af6 100644
+--- a/hyperflare_recipes/recipes/hy4_flash/recipe.py
++++ b/hyperflare_recipes/recipes/hy4_flash/recipe.py
+@@ -41,7 +41,7 @@ def _rank_graph_bytes(world: int, *, dfly: bool) -> int:
+     base = (2 << 30) if world == 2 else (3 << 30)
+     if world == 1:
+         return base
+-    if world in (2, 4):
++    if world in (2, 4, 8):
+         rep = _REPLICATED_DFLY_BYTES_SHARDED if dfly else _REPLICATED_PLAIN_BYTES_SHARDED
+     else:
+         rep = _REPLICATED_DFLY_BYTES_FULL if dfly else _REPLICATED_PLAIN_BYTES_FULL
+diff --git a/hyperflare_recipes/recipes/hy4_flash/weights.py b/hyperflare_recipes/recipes/hy4_flash/weights.py
+index f6891c9..3739397 100644
+--- a/hyperflare_recipes/recipes/hy4_flash/weights.py
++++ b/hyperflare_recipes/recipes/hy4_flash/weights.py
+@@ -237,7 +237,7 @@ class Hy4WeightLoader(DirectWeightLoader):
+         self.expert_scale_compression = expert_scale_compression
+         self.online_mxfp8 = bool(online_mxfp8)
+         self.online_mxfp8_scope = online_mxfp8_scope
+-        self._shard_attn_mlp = shard.world_size in (2, 4)
++        self._shard_attn_mlp = shard.world_size in (2, 4, 8)
+         self._expert_scale_scratch: tuple[torch.Tensor, torch.Tensor] | None = None
+         self._mxfp4_scale_scratch: dict = {}
+         super().__init__(manifest, device, progress=progress)
+@@ -479,12 +479,13 @@ class Hy4WeightLoader(DirectWeightLoader):
+         shard_heads: bool = False,
+     ) -> dict:
+         full_heads = SPARSE_HEADS if is_indexed else SWA_HEADS
++        qk_dim = QK_NOPE_HEAD_DIM + QK_ROPE_HEAD_DIM
++        kv_dim = QK_NOPE_HEAD_DIM + V_HEAD_DIM
++        pad_heads = 0
+         if shard_heads:
+             h0, h1 = self.shard.partition(full_heads)
+             local_heads = h1 - h0
+             fuse_gate = False
+-            qk_dim = QK_NOPE_HEAD_DIM + QK_ROPE_HEAD_DIM
+-            kv_dim = QK_NOPE_HEAD_DIM + V_HEAD_DIM
+             q_b_rows = (h0 * qk_dim, h1 * qk_dim)
+             kv_b_rows = (h0 * kv_dim, h1 * kv_dim)
+             v_slice = (h0 * V_HEAD_DIM, h1 * V_HEAD_DIM)
+@@ -492,6 +493,12 @@ class Hy4WeightLoader(DirectWeightLoader):
+             h0, h1 = 0, full_heads
+             local_heads = full_heads
+             q_b_rows = kv_b_rows = v_slice = None
++        if shard_heads and is_indexed and local_heads % 8:
++            # The sparse MLA prefill kernel consumes heads in 8-query tiles.
++            # Pad the rank-local head count with zero heads so TP8 can use 4
++            # real heads per rank without replicating the full 32-head layer.
++            pad_heads = 8 - local_heads % 8
++        kernel_heads = local_heads + pad_heads
+ 
+         group = [f"{prefix}.q_a_proj", f"{prefix}.kv_a_proj_with_mqa"]
+         fused_gate = False
+@@ -515,23 +522,59 @@ class Hy4WeightLoader(DirectWeightLoader):
+                 group.extend(idx_projs)
+                 fused_indexer = True
+         sink_full = self.load_tensor(f"{prefix}.learnable_sink_param", temporary=True).float()
+-        sink = persistent_copy(sink_full[h0:h1].contiguous()) if shard_heads else persistent_copy(sink_full)
++        sink = (
++            self._pad_attention_weight(sink_full[h0:h1].contiguous(), 0, pad_heads)
++            if pad_heads else
++            (persistent_copy(sink_full[h0:h1].contiguous()) if shard_heads else persistent_copy(sink_full))
++        )
++
++        def load_opt(name, *, rows=None, columns=None):
++            if pad_heads:
++                if self.linear_format(name) != "bfloat16":
++                    raise ValueError("TP8 sparse MLA head padding requires BF16 attention weights")
++                return self.load_linear(name, rows=rows, columns=columns, temporary=True)
++            return self._load_opt_mxfp8(name, allow=allow_mxfp8, rows=rows, columns=columns)
++
++        q_b = load_opt(f"{prefix}.q_b_proj", rows=q_b_rows)
++        if pad_heads:
++            q_b = self._pad_attention_weight(q_b, 0, pad_heads * qk_dim)
++        kv_b = self.load_linear(f"{prefix}.kv_b_proj", rows=kv_b_rows, temporary=bool(pad_heads))
++        if pad_heads:
++            kv_b = self._pad_attention_weight(kv_b, 0, pad_heads * kv_dim)
++        gate = None if fused_gate else load_opt(f"{prefix}.linear_gate", rows=v_slice)
++        if pad_heads and gate is not None:
++            gate = self._pad_attention_weight(gate, 0, pad_heads * V_HEAD_DIM)
++        o_proj = load_opt(f"{prefix}.o_proj", columns=v_slice)
++        if pad_heads:
++            o_proj = self._pad_attention_weight(o_proj, 1, pad_heads * V_HEAD_DIM)
+         return {
+             "qkv_a": self._load_opt_mxfp8_group(tuple(group), allow=allow_mxfp8),
+-            "q_b": self._load_opt_mxfp8(f"{prefix}.q_b_proj", allow=allow_mxfp8, rows=q_b_rows),
+-            "kv_b": self.load_linear(f"{prefix}.kv_b_proj", rows=kv_b_rows),
+-            "gate": None if fused_gate else self._load_opt_mxfp8(f"{prefix}.linear_gate", allow=allow_mxfp8, rows=v_slice),
++            "q_b": q_b,
++            "kv_b": kv_b,
++            "gate": gate,
+             "fused_gate": fused_gate,
+             "fused_indexer_projs": fused_indexer,
+-            "o_proj": self._load_opt_mxfp8(f"{prefix}.o_proj", allow=allow_mxfp8, columns=v_slice),
++            "o_proj": o_proj,
+             "q_norm": self.load_tensor(f"{prefix}.q_a_layernorm.weight"),
+             "kv_norm": self.load_tensor(f"{prefix}.kv_a_layernorm.weight"),
+             "post_proj_norm": self.load_tensor(f"{prefix}.post_proj_norm.weight"),
+             "sink": sink,
+-            "num_heads": local_heads,
++            "num_heads": kernel_heads,
+             "sharded": shard_heads,
+         }
+ 
++    def _pad_attention_weight(self, weight, dim, extra):
++        import torch
++
++        if not isinstance(weight, torch.Tensor):
++            raise ValueError("attention head padding requires dense BF16/FP32 weights")
++        shape = list(weight.shape)
++        shape[dim] = extra
++        zeros = torch.zeros(shape, dtype=weight.dtype, device=self.device)
++        padded = persistent_cat((weight, zeros), dim=dim)
++        record_numeric_tensor(padded)
++        return padded
++
+     def _load_indexer(self, prefix: str, *, fused_inputs: bool = False) -> dict:
+         kv_w = self.load_tensor(f"{prefix}.key_value_projection.weight", temporary=True).float()
+         kg_w = self.load_tensor(f"{prefix}.key_gate_projection.weight", temporary=True).float()

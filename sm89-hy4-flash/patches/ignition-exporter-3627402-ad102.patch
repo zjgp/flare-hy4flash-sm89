@@ -13,9 +13,9 @@ index 7e15d81..b5c5cf8 100644
      "gb10b", "gb112", "gb120", "gb202", "gb203", "gb205", "gb206", "gb207", "gb300",
  ];
  
-+/// AD102 device identifier used by the RTX 4090 (SM89) export target.
++/// AD102/AD103 device identifiers used by the RTX 4090 and RTX 4080 SUPER (SM89) export target.
 +/// Keep this list limited to IDs verified on the local Ada deployment.
-+pub const AD102_DEVICES: [u32; 1] = [0x2684];
++pub const AD102_DEVICES: [u32; 2] = [0x2684, 0x2702];
 +
  /// GA100 device identifiers for the SM80 platform: A100, A800, A30, AX800, and CMP 170HX.
  pub const GA100_DEVICES: [u32; 28] = [
