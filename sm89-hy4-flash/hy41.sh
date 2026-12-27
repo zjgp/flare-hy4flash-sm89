@@ -12,7 +12,12 @@ options=()
 bench_chunk=8192
 mxfp4=0
 k64=0
-if [[ ${1:-} == --tp2 ]]; then
+if [[ ${1:-} == --tp4-tuned ]]; then
+    recipe=hy41-tp4-k128-4096-tuned
+    bench_chunk=4096
+    shift
+elif [[ ${1:-} == --tp2 || ${1:-} == --tp2-short || ${1:-} == --tp2-c ]]; then
+    variant=$1
     shift
     tp=2
     recipe=hy41-tp2-mxfp4-4096
@@ -21,9 +26,16 @@ if [[ ${1:-} == --tp2 ]]; then
     options=(--fp4)
     bench_chunk=4096
     mxfp4=1
+    if [[ $variant == --tp2-c ]]; then
+        recipe=hy41-tp2-mxfp4-short8c
+        bench_chunk=2048
+    elif [[ $variant == --tp2-short ]]; then
+        recipe=hy41-tp2-mxfp4-short8
+        bench_chunk=2048
+    fi
     case "${1:-}" in
         up|build|setup|download|source|prepare|offline|gpu|check|serve|bench) ;;
-        *) echo "Usage: bash sm89-hy4-flash/hy41-tp2.sh {up|build|setup|download|source|prepare|offline|gpu|check|serve|bench} WORK_DIR [BF16_DIR]" >&2; exit 2 ;;
+        *) echo "Usage: bash sm89-hy4-flash/hy41-tp2[-short|-c].sh {up|build|setup|download|source|prepare|offline|gpu|check|serve|bench} WORK_DIR [BF16_DIR]" >&2; exit 2 ;;
     esac
 fi
 if [[ ${1:-} == --tp8 ]]; then
@@ -147,7 +159,12 @@ if [[ $mxfp4 == 1 ]]; then
 fi
 if [[ $mxfp4 == 1 ]]; then
     case "$tp" in
-        2) export HY41_GPUS=0,1 HY41_MAX_CONCURRENCY=4 HY41_PREFILL_CHUNK=4096 HY41_MTP_DRAFT_TOKENS=2 ;;
+        2)
+            if [[ ${variant:-} == --tp2-short || ${variant:-} == --tp2-c ]]; then
+                export HY41_GPUS=0,1 HY41_MAX_CONCURRENCY=8 HY41_PREFILL_CHUNK=2048 HY41_MTP_DRAFT_TOKENS=2
+            else
+                export HY41_GPUS=0,1 HY41_MAX_CONCURRENCY=4 HY41_PREFILL_CHUNK=4096 HY41_MTP_DRAFT_TOKENS=2
+            fi ;;
         4) export HY41_GPUS=0,1,2,3 HY41_MAX_CONCURRENCY=8 HY41_PREFILL_CHUNK=8192 HY41_MTP_DRAFT_TOKENS=4 ;;
         8) export HY41_GPUS=0,1,2,3,4,5,6,7 HY41_MAX_CONCURRENCY=8 HY41_PREFILL_CHUNK=8192 HY41_MTP_DRAFT_TOKENS=4 ;;
     esac

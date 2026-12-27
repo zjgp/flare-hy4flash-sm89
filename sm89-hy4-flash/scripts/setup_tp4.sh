@@ -85,8 +85,16 @@ if [[ ! -d runtime ]]; then
     tree=$(mktemp -d "$work/runtime.XXXXXXXX")
     git -C "$root" archive HEAD | tar xf - -C "$tree"
     (cd "$tree" && git apply "$pack/patches/helios-tp4-reuse-and-rank-placement.patch")
-    if [[ ${1:-} == hy41-tp2-mxfp4-4096 ]]; then
+    if [[ ${1:-} == hy41-tp4-k128-4096-tuned ]]; then
+        (cd "$tree" && git apply "$pack/patches/hy41-tp4-full-batch.patch")
+    elif [[ ${1:-} == hy41-tp2-mxfp4-4096 ]]; then
         (cd "$tree" && git apply "$pack/patches/helios-hy41-tp2.patch")
+    elif [[ ${1:-} == hy41-tp2-mxfp4-short8 || ${1:-} == hy41-tp2-mxfp4-short8c ]]; then
+        # Both eight-slot profiles export the same full catalog.
+        (cd "$tree" && git apply --exclude=helios/src/runtime_core/selection.rs "$pack/patches/helios-hy41-tp2.patch")
+        if [[ $1 == hy41-tp2-mxfp4-short8c ]]; then
+            (cd "$tree" && git apply "$pack/patches/hy41-tp2-compact.patch")
+        fi
     fi
     mv "$tree" runtime
 fi

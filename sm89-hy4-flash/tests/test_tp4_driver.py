@@ -78,15 +78,16 @@ def test_signature_and_graph_contract(tmp_path, tp):
         header = json.dumps({"flare.manifest": {"data_offsets": [0, len(body)]}}).encode()
         path.write_bytes(struct.pack("<Q", len(header)) + header + body)
 
-    def sign(max_active, width=3):
+    def sign(max_active, width=3, *, short=False, omit=None):
         del m.ranks[:], dep.ranks[:], core.deployments[:], m.deployments[:]
         for i in range(tp):
             rank = c.RankBody(rank=i)
             rank.execution.max_active = max_active
-            batches = (1, 2, 4) if tp == 2 else (1, 2, 4, 6, 8)
+            batches = (1, 2, 4) if tp == 2 and not short else (1, 2, 4, 6, 8)
             names = [f"speculative{b}x{w}" for b in batches for w in range(1, width + 1)]
             names += [f"{op}{b}" for op in ("resume", "init", "restore", "snapshot") for b in batches]
-            names += [f"prefill{n}" for n in (128, 256, 512, *range(1024, 8193, 1024))]
+            chunks = (128, 256, 512, 1024, 1536, 2048) if short else (128, 256, 512, *range(1024, 8193, 1024))
+            names += [f"prefill{n}" for n in chunks if n != omit]
             for name in names + ["vision256", "vision1024", "vision4096", "vision16384"]:
                 rank.graphs.add(name=name)
             sr = m.ranks.add(rank=i, body=rank.SerializeToString())
@@ -108,6 +109,17 @@ def test_signature_and_graph_contract(tmp_path, tp):
             tp4.verify(tmp_path, path, max_width=5)
         sign(8, width=5)
         assert tp4.verify(tmp_path, path, max_width=5) == m.signer.hex()
+    else:
+        with pytest.raises(ValueError, match="max_active"):
+            tp4.verify(tmp_path, path, 2, fixed_tp2=True, short8=True)
+        sign(8, short=True, omit=1536)
+        with pytest.raises(ValueError, match="prefill catalog"):
+            tp4.verify(tmp_path, path, 2, fixed_tp2=True, short8=True)
+        sign(8, short=True)
+        assert tp4.verify(tmp_path, path, 2, fixed_tp2=True, short8=True) == m.signer.hex()
+        with pytest.raises(ValueError, match="max_active"):
+            tp4.verify(tmp_path, path, 2, fixed_tp2=True)
+        sign(4)
     wrong = dict(profile, public_key=list(bytes(32)))
     (tmp_path / tp4.PROFILE).write_text(json.dumps([wrong]))
     with pytest.raises(ValueError, match="local publisher"):
@@ -196,3 +208,46 @@ def test_setup_rejects_archive_nested_in_unrelated_git_tree(tmp_path, tp):
     assert result.returncode == 2 and "git clone" in result.stderr
     assert not (work / "venv").exists()
     assert not (work / tp4.KEY).exists()
+
+
+def test_compact_workspace_keeps_short_export_and_separate_runtime(tmp_path):
+    work = tmp_path / "private"
+    work.mkdir(mode=0o700)
+    marker = work / "tensor-parallel"
+    for tag, entry in (("short8", "hy41-tp2-c.sh"), ("short8c", "hy41-tp2-short.sh")):
+        marker.write_text("hy41-tp2-mxfp4-" + tag)
+        assert tp4.short_profile(work)
+        assert tp4.compact_profile(work) == (tag == "short8c")
+        result = subprocess.run(["bash", KIT / entry, "setup", work], capture_output=True)
+        assert result.returncode == 1 and b"Wrong recipe" in result.stderr
+        assert marker.read_text() == "hy41-tp2-mxfp4-" + tag
+
+
+def test_compact_placement_requires_exact_layout_and_verification(monkeypatch):
+    from types import SimpleNamespace as Obj
+
+    monkeypatch.syspath_prepend(str(KIT / "hy41"))
+    from fp4.profile import _COMPACT_MIB, add_compact_rules, check_compact_rank
+
+    rank = Obj(rank=0, allocations=[
+        Obj(name=name, memory=0, nbytes=size << 20, HasField=lambda key: key == "address")
+        for name, size in _COMPACT_MIB.items()
+    ], execution=Obj(graphs=[
+        Obj(batch_capacity=b, token_capacity=w, packed_token_capacity=b*w,
+            kind="speculative", sampling_mode="general")
+        for b, w in [(1, 1), (1, 3), (2, 3), (4, 3), (6, 3), (8, 3)]
+    ]))
+    check_compact_rank(rank)
+    rules = []
+    add_compact_rules(rules)
+    assert len(rules) == 12 and sum(r["size_mib"] for r in rules) == 58
+    assert all(r["host_ranges_mib"] == [[0, r["size_mib"]]] for r in rules)
+    with pytest.raises(ValueError, match="overlap"):
+        add_compact_rules(rules)
+    rank.execution.graphs[-1].packed_token_capacity = 23
+    with pytest.raises(ValueError, match="full fixed-width"):
+        check_compact_rank(rank)
+    rank.execution.graphs[-1].packed_token_capacity = 24
+    rank.allocations[0].nbytes += 1
+    with pytest.raises(ValueError, match="Unexpected compact allocation"):
+        check_compact_rank(rank)

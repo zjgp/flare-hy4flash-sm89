@@ -5,8 +5,9 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import subprocess
 import tempfile
-from tp4 import CONFIG, KEY, PROFILE, SCRIPTS, preflight, require, run
+from tp4 import CONFIG, KEY, PROFILE, SCRIPTS, preflight, require, run, short_profile
 from tp4 import verify as verify_tp4
 from verify_input import check_ready
 
@@ -19,16 +20,21 @@ K64 = "--k64" in OPTIONS
 TP = int(os.environ.get("HY41_TP", "8" if "--tp8" in OPTIONS else ("2" if FP4 else "4")))
 TP8 = TP == 8
 RAW = (FP4 and TP != 2) or K64
+SHORT8 = FP4 and short_profile(Path(os.environ["WORK_DIR"]))
 
 
 def verify(work, path):
     if TP8:
         return verify_tp4(work, path, tp=8, max_width=5)
     if FP4 and TP == 2:
-        return verify_tp4(work, path, tp=2, fixed_tp2=True)
+        return verify_tp4(work, path, tp=2, fixed_tp2=True, short8=SHORT8)
     if FP4:
         return verify_tp4(work, path, tp=TP, max_width=5)
-    return verify_tp4(work, path, max_width=5)
+    return verify_tp4(work, path, max_width=5, tuned=is_tuned(work))
+
+
+def is_tuned(work):
+    return not FP4 and (work / "tensor-parallel").read_text().strip() == "hy41-tp4-k128-4096-tuned"
 
 
 def build(work):
@@ -61,7 +67,7 @@ def build(work):
             check_ready(ckpt, FP4, K64)
             os.environ.update(CKPT=str(ckpt), CFG=str(work / CONFIG))
             if FP4:
-                run("bash", HERE / "fp4/export.sh")
+                run("bash", HERE / "fp4/export.sh", "short8" if SHORT8 else "four")
             else:
                 run("bash", HERE / "export.sh", "--speculative-token-capacity", "48")
             candidates = list((work / "cores/models").glob("*/*/model.safetensors"))
@@ -76,7 +82,7 @@ def build(work):
             run(
                 sys.executable,
                 *(
-                    [HERE / "fp4/optimize.py"]
+                    [HERE / "fp4/optimize.py", *(["--short8"] if SHORT8 else [])]
                     if FP4
                     else [SCRIPTS / "optimize_tp4_core.py", "--simt-small-projection"]
                 ),
@@ -90,6 +96,15 @@ def build(work):
                 work / "src/flashinfer",
             )
             verify(work, target / "model.safetensors")
+            if is_tuned(work):
+                # Compile and verify both passes before making the core visible to serve.
+                tuned = Path(tmp) / "tuned"
+                subprocess.run(
+                    [sys.executable, HERE / "tp4/build.py", work, target, tuned],
+                    cwd=tmp,
+                    check=True,
+                )
+                target = tuned
             target.rename(out)
     verify(work, out / "model.safetensors")
     placement.with_suffix(".tmp").write_text(json.dumps(expected_rules(out / "model.safetensors"), indent=2))
@@ -101,7 +116,9 @@ def expected_rules(core):
     if FP4:
         from fp4.profile import placement
 
-        return placement(core)
+        from tp4 import compact_profile
+
+        return placement(core, short8=SHORT8, compact=compact_profile(Path(os.environ["WORK_DIR"])))
     from generate_tp4_placement import generate_placement
 
     return generate_placement(core, "v2-dma")
@@ -128,7 +145,7 @@ def main(action):
     if FP4 and not RAW:
         from fp4.profile import launch
 
-        return launch(work, core, action == "check")
+        return launch(work, core, action == "check", short8=SHORT8)
     os.environ.update(
         FLARE_BIN=str(work / "bin/flare"),
         CONFIG=str(work / CONFIG),

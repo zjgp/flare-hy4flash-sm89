@@ -232,6 +232,10 @@ bash sm89-hy4-flash/hy41.sh --k64-tp8 bench "$TP8_WORK"
 | [hy41.sh](hy41.sh) | 两种模式和调试动作的共享驱动 |
 | [setup.sh](setup.sh) / [serverun.sh](serverun.sh) | 兼容旧用法的带模式参数入口 |
 | [hy41-tp8.sh](hy41-tp8.sh) | 更早的多模式兼容入口（加 `--tp8` 时为 TP8 MXFP4） |
+| [hy41-tp2.sh](hy41-tp2.sh) | Hy4.1 TP2 MXFP4 四槽原版（兼容；见 [docs/HY41_TP2.md](docs/HY41_TP2.md)） |
+| [hy41-tp2-short.sh](hy41-tp2-short.sh) | Hy4.1 TP2 MXFP4 八槽 Short 版；中短提示和大图首字延迟更低 |
+| [hy41-tp2-c.sh](hy41-tp2-c.sh) | Hy4.1 TP2 MXFP4 八槽 C 版；预填充分块 2048，共享窗口更大 |
+| [hy41-tp4-tuned.sh](hy41-tp4-tuned.sh) | Hy4.1 TP4 K128 4096 分块优化版；独立工作区 |
 | [tp4.sh](tp4.sh) / [tp2.sh](tp2.sh) | Hy4（Tencent FP8）旧配方入口，不用于本手册的 Hy4.1 模式 |
 | [scripts/setup_tp4.sh](scripts/setup_tp4.sh) | 底层依赖/环境构建脚本；不是用户入口 `setup-tp4.sh` |
 | [scripts/serve_tp4_fp8.sh](scripts/serve_tp4_fp8.sh) / [scripts/serve_tp8_fp8.sh](scripts/serve_tp8_fp8.sh) | 底层 Flare 启动脚本 |
@@ -242,6 +246,10 @@ bash sm89-hy4-flash/hy41.sh --k64-tp8 bench "$TP8_WORK"
 - `hy41.sh --mxfp4 ...`：TP4 MXFP4（`setup-tp4.sh` / `server-tp4.sh` 使用）
 - `hy41.sh --k64-tp8 ...`：TP8 K64（`setup-tp8.sh` / `server-tp8.sh` 使用）
 - `hy41.sh --tp8 ...`：TP8 MXFP4（兼容）
+- `hy41.sh --tp2 ...`：TP2 MXFP4 四槽原版
+- `hy41.sh --tp2-short ...`：TP2 MXFP4 八槽 Short 版
+- `hy41.sh --tp2-c ...`：TP2 MXFP4 八槽 C 版
+- `hy41.sh --tp4-tuned ...`：TP4 K128 4096 分块优化版
 - `hy41.sh ...`：旧 TP4 K128（兼容）
 - `hy41-tp2.sh`：TP2 MXFP4（兼容；见 [docs/HY41_TP2.md](docs/HY41_TP2.md)）
 
