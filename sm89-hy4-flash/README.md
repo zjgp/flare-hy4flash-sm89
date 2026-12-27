@@ -37,6 +37,13 @@ export SM89_PYTHON=/path/to/python3.12
 
 如果找不到合适的环境，构建脚本会在 `WORK_DIR` 下创建私有 venv 并安装固定版本依赖。首次安装依赖需要访问 PyPI、PyTorch wheel 源、GitHub 和 Rust 依赖源。
 
+## 获取代码
+
+```bash
+git clone https://github.com/zjgp/flare-hy4flash-sm89.git
+cd flare-hy4flash-sm89
+```
+
 ## 工作区的验证与启动
 
 以下用占位路径表示工作区；已有工作区只需把变量替换为本机路径。`setup-*` 在已有核心时不会重新转换或导出，只检查工作区标记、补丁状态、签名和运行配置：
@@ -58,6 +65,8 @@ bash sm89-hy4-flash/server-tp4.sh "$TP4_WORK"
 # 或启动 TP8（8 卡）
 bash sm89-hy4-flash/server-tp8.sh "$TP8_WORK"
 ```
+
+`setup-*` 和 `server-*` 会自动加载 `scripts/hy41-env.sh`。直接调用 `hy41.sh` 时请先执行 `source sm89-hy4-flash/scripts/hy41-env.sh`，以便使用自动发现的 Python 环境。
 
 服务默认只监听 `127.0.0.1:8075`。需要局域网访问时显式设置监听地址：
 
@@ -180,6 +189,8 @@ chmod 600 "$W/api-key"
 ```bash
 TP4_WORK=/path/to/tp4-workspace
 TP8_WORK=/path/to/tp8-workspace
+
+source sm89-hy4-flash/scripts/hy41-env.sh
 PYTHON=${SM89_PYTHON:-python3}
 
 # 签名/部署规格检查

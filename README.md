@@ -1,15 +1,145 @@
-# Hy4.1-Flash · 2 / 4 × RTX 4090 48 GB · Hyperflare
+# Hy4.1-Flash SM89 统一部署（TP4 MXFP4 / TP8 K64）
 
-用两张或四张 48 GB 版 RTX 4090 部署 **Hy4.1-Flash**。双卡用 MXFP4 路由专家，四卡用 FP8。两种部署方式均可从腾讯官方 BF16 权重开始，一条命令完成下载、转换、SM89 编译、本地签名和启动。
+本仓库是 [bluewowo/flare-hy4flash-sm89](https://github.com/bluewowo/flare-hy4flash-sm89) 的 fork，在保留上游 TP2/TP4 配方的基础上，增加了 4 卡 **TP4 MXFP4** 与 8 卡 **TP8 K64**（K64 FP8 路由专家 + BF16 Engram）的统一部署入口。
 
-## TP4 MXFP4 / TP8 K64 合并入口
+完整的环境变量、工作区管理、API Key、并发验收和排障说明见 **[sm89-hy4-flash/README.md](sm89-hy4-flash/README.md)**。
 
-`sm89-hy4-flash/` 已把 4 卡 TP4 MXFP4 与 8 卡 TP8 K64（K64 FP8 路由专家 + BF16 Engram）两种 Hy4.1 SM89 部署合并到同一套代码中。统一入口为 `setup-tp4.sh`、`server-tp4.sh`、`setup-tp8.sh`、`server-tp8.sh`。安装、工作区、API Key、局域网启动和验收见 **[sm89-hy4-flash/README.md](sm89-hy4-flash/README.md)**。
+## 模式概览
 
-| 模式 | 构建/验证 | 启动 |
-| --- | --- | --- |
-| TP4 MXFP4 | `bash sm89-hy4-flash/setup-tp4.sh WORK_DIR [BF16_DIR]` | `bash sm89-hy4-flash/server-tp4.sh WORK_DIR` |
-| TP8 K64 | `bash sm89-hy4-flash/setup-tp8.sh WORK_DIR [BF16_DIR]` | `bash sm89-hy4-flash/server-tp8.sh WORK_DIR` |
+| 模式 | 显卡 | 路由专家 | Engram | 安装/构建入口 | 启动入口 |
+| --- | --- | --- | --- | --- | --- |
+| TP4 MXFP4 | 4 张 SM89 32 GiB 级 | MXFP4 | FP8 + E8M0，主机 RAM | [setup-tp4.sh](sm89-hy4-flash/setup-tp4.sh) | [server-tp4.sh](sm89-hy4-flash/server-tp4.sh) |
+| TP8 K64 | 8 张 SM89 32 GiB 级 | K64 FP8 | BF16，磁盘模式 | [setup-tp8.sh](sm89-hy4-flash/setup-tp8.sh) | [server-tp8.sh](sm89-hy4-flash/server-tp8.sh) |
+
+模型名统一为 `Hy4-Flash`，默认监听 `127.0.0.1:8075`。TP4 和 TP8 使用重叠的 GPU 集合并共用默认端口，**不能同时运行**；两种模式必须使用彼此独立的工作区。
+
+## 环境要求
+
+- Linux x86-64，NVIDIA 驱动、完整 CUDA Toolkit、Python 3.12、Rust 1.94.1。
+- 构建工具：`git`、`cmake`、`ninja`、`nasm`、`pkg-config`、`protoc`、`liburing`。
+- 导出前 GPU 需空闲；普通 24 GiB 显卡不适用。
+- 首次从 BF16 构建需要约 411 GiB 源权重，工作区还会保存转换检查点和核心；建议预留约 1.2 TiB 存储和至少 256 GiB 主机内存。工作区文件系统必须支持硬链接。
+- 仓库必须保留 `.git` 目录；工作区必须放在仓库之外。
+- 如需指定 Python 3.12 环境，可使用 `SM89_PYTHON=/path/to/python3.12`；未指定时脚本会尝试自动发现或建立私有环境。
+
+## 安装
+
+```bash
+git clone https://github.com/zjgp/flare-hy4flash-sm89.git
+cd flare-hy4flash-sm89
+```
+
+按实际机器设置 `CUDA_VISIBLE_DEVICES`，选择 8 张卡安装 TP8 K64：
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
+  bash sm89-hy4-flash/setup-tp8.sh /path/to/tp8-workspace
+```
+
+选择 4 张卡安装 TP4 MXFP4：
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3 \
+  bash sm89-hy4-flash/setup-tp4.sh /path/to/tp4-workspace
+```
+
+已有官方 BF16 权重时，在命令末尾附加权重目录可跳过下载：
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3 \
+  bash sm89-hy4-flash/setup-tp4.sh /path/to/tp4-workspace /path/to/Hy4.1-flash-BF16
+```
+
+`setup-*` 会自动准备依赖和运行时、转换权重、导出并本地签名核心。首次构建可能耗时较长；省略 BF16 路径时会自动下载固定 ModelScope 修订到 `<WORK_DIR>.bf16`。已有核心的工作区再次运行 `setup-*` 只做校验，不会重新导出。更换模式或配方时请使用新的工作区。
+
+## 运行
+
+```bash
+# TP4 MXFP4（4 卡）
+bash sm89-hy4-flash/server-tp4.sh /path/to/tp4-workspace
+
+# TP8 K64（8 卡）
+bash sm89-hy4-flash/server-tp8.sh /path/to/tp8-workspace
+```
+
+服务默认只监听 `127.0.0.1:8075`，在前台运行，按 `Ctrl+C` 停止。需要局域网访问或修改端口时：
+
+```bash
+FLARE_HOST=0.0.0.0 FLARE_PORT=8075 \
+  bash sm89-hy4-flash/server-tp4.sh /path/to/tp4-workspace
+```
+
+默认 KV 上下文由 `HY4_KV_CACHE_LIMIT=memory` 根据可用显存自动规划；也可设置固定 token 上限：
+
+```bash
+HY4_KV_CACHE_LIMIT=524288 \
+  bash sm89-hy4-flash/server-tp4.sh /path/to/tp4-workspace
+```
+
+TP4 MXFP4 默认草稿数为 4，TP8 K64 为 2，可用 `HY4_MTP_DRAFT_TOKENS` 在核心允许的范围内调整。修改端口后，客户端和压测脚本也要使用相同的 `FLARE_PORT`。
+
+## API Key 与调用
+
+工作区中存在 `api-key` 时服务自动启用 Bearer 鉴权；不存在时默认不鉴权。建议在首次启动前创建：
+
+```bash
+W=/path/to/tp4-workspace
+printf '%s\n' '请替换为你的密钥' > "$W/api-key"
+chmod 600 "$W/api-key"
+```
+
+启用鉴权后：
+
+```bash
+KEY=$(cat "$W/api-key")
+
+curl --noproxy '*' http://127.0.0.1:8075/v1/models \
+  -H "Authorization: Bearer $KEY"
+
+curl --noproxy '*' http://127.0.0.1:8075/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $KEY" \
+  -d '{
+    "model": "Hy4-Flash",
+    "messages": [{"role": "user", "content": "只回复数字：17+25"}],
+    "max_tokens": 64,
+    "temperature": 0,
+    "chat_template_kwargs": {"reasoning_effort": "no_think"}
+  }'
+```
+
+应返回 `42`。注意 `/health` 和 `/metrics` 不要求鉴权，不要直接暴露到不可信网络。
+
+## 验证
+
+服务未启动时可做只读签名和部署规格检查：
+
+```bash
+TP4_WORK=/path/to/tp4-workspace
+TP8_WORK=/path/to/tp8-workspace
+
+source sm89-hy4-flash/scripts/hy41-env.sh
+bash sm89-hy4-flash/hy41.sh --mxfp4 check "$TP4_WORK"
+bash sm89-hy4-flash/hy41.sh --k64-tp8 check "$TP8_WORK"
+```
+
+服务启动后，可在另一个终端做功能、并发、视觉和工具调用检查：
+
+```bash
+PYTHON=${SM89_PYTHON:-python3}
+
+WORK_DIR="$TP4_WORK" FLARE_PORT=8075 "$PYTHON" \
+  sm89-hy4-flash/scripts/bench_tp4.py 4 8192
+
+WORK_DIR="$TP8_WORK" FLARE_PORT=8075 "$PYTHON" \
+  sm89-hy4-flash/scripts/bench_tp4.py 8 8192
+```
+
+更多参数和完整检查方法见 [sm89-hy4-flash/README.md](sm89-hy4-flash/README.md#验证与压测)。
+
+## 上游原有配方
+
+以下内容来自上游项目，仍然适用于本仓库保留的 TP2/TP4 与 Hy4 配方。
 
 ## 选择部署指南
 
@@ -30,7 +160,7 @@
 先按[Hy4.1 双卡指南](sm89-hy4-flash/docs/HY41_TP2.md)准备依赖、双向 P2P 和本地存储。下面部署侧重共享窗口的 C 版八路，每块预填充至多 2048 token，DFly2.1 固定两枚草稿。双卡参考机的八路共享窗口为 380,416 token。若更看重中短提示和大图的首字延迟，可选 [Short 八路](sm89-hy4-flash/hy41-tp2-short.sh)（354,816 token）。并发需求较低时可选[原四路入口](sm89-hy4-flash/hy41-tp2.sh)，分块 4096，参考窗口 389,888 token。
 
 ```bash
-git clone https://github.com/bluewowo/flare-hy4flash-sm89.git
+git clone https://github.com/zjgp/flare-hy4flash-sm89.git
 cd flare-hy4flash-sm89
 export CUDA_VISIBLE_DEVICES=0,1
 bash sm89-hy4-flash/hy41-tp2-c.sh up "$HOME/hy41-tp2-c"
@@ -47,7 +177,7 @@ bash sm89-hy4-flash/hy41-tp2-c.sh up "$HOME/hy41-tp2-c"
 需要 Linux x86-64、完整 CUDA Toolkit、Python 3.12、Rust、四卡双向 CUDA P2P 和支持硬链接的本地 SSD。**普通 24 GB 显卡不适用。** 全部放在本机时建议预留 1.2 TiB 存储和至少 256 GiB 主机内存。先完成[四卡主机准备](QUICKSTART.md#准备主机)。[四卡配方与验收](sm89-hy4-flash/docs/HY41_TP4.md)列出了各阶段的检查项。
 
 ```bash
-git clone https://github.com/bluewowo/flare-hy4flash-sm89.git
+git clone https://github.com/zjgp/flare-hy4flash-sm89.git
 cd flare-hy4flash-sm89
 export CUDA_VISIBLE_DEVICES=0,1,2,3
 bash sm89-hy4-flash/hy41-tp4-tuned.sh up "$HOME/hy41-tp4-tuned"
@@ -93,7 +223,7 @@ bash sm89-hy4-flash/hy41-tp4-tuned.sh up "$HOME/hy41-tp4-tuned" /models/Hy4.1-fl
 
 预填充按未命中输入数除以首 token 等待时间计算，每个长度一次。生成使用不同问题，`no_think`、温度 0、每路 512 token，计入首 token 等待。八路数值是合计吞吐。实测可用 **501,760 token 共享 KV**，输入和输出都占用空间。不同卡的可用显存、互联和负载会影响结果。[测量方法和边界](sm89-hy4-flash/docs/HY41_TP4.md#性能与边界)
 
-## 发送第一条请求
+## 上游配方调用与验收
 
 在同一台机器另开终端。默认仅监听 `127.0.0.1:8075`。
 
