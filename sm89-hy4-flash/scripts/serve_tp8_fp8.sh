@@ -8,7 +8,7 @@ shift
 
 WORK_DIR="${WORK_DIR:?Set WORK_DIR to your Hy4.1 workspace}"
 PREFIX_MEM="${PREFIX_CACHE_MEMORY:-${HOST_PREFIX_CACHE_LIMIT:-64G}}"
-KV_LIMIT="${HY4_KV_CACHE_LIMIT:-524288}"
+KV_LIMIT="${HY4_KV_CACHE_LIMIT:-memory}"
 FLARE_BIN="${FLARE_BIN:-$WORK_DIR/bin/flare}"
 CONFIG="${CONFIG:-$WORK_DIR/ignition.toml}"
 PUBLISHER="${PUBLISHER:-$WORK_DIR/development-publisher.json}"

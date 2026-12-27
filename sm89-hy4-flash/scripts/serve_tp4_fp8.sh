@@ -21,7 +21,7 @@ shift
 
 WORK_DIR="${WORK_DIR:?Set WORK_DIR to your TP4 workspace}"
 PREFIX_MEM="${PREFIX_CACHE_MEMORY:-${HOST_PREFIX_CACHE_LIMIT:-64G}}"
-KV_LIMIT="${HY4_KV_CACHE_LIMIT:-524288}"
+KV_LIMIT="${HY4_KV_CACHE_LIMIT:-memory}"
 
 default_bin="$WORK_DIR/bin/flare"
 if [[ ! -x $default_bin ]]; then default_bin="$WORK_DIR/flare"; fi
