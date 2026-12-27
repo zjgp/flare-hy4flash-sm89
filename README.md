@@ -3,22 +3,24 @@
 本仓库提供 **Hy4.1-Flash** 在 4 张或 8 张 **RTX 4080 SUPER 32 GiB** 上的 SM89 部署：
 
 - **TP4 MXFP4**：4 卡，路由专家使用 MXFP4，Engram 使用 FP8 并驻留主机 RAM。
-- **TP8 K64**：8 卡，路由专家使用 K64 FP8，Engram 保持 BF16 并使用磁盘模式。
+- **TP8 FP8**：8 卡，路由专家使用 FP8（K64 分组），Engram 保持 BF16 并使用磁盘模式。
 
 两种方案共用同一套安装、权重转换、补丁、签名校验和 OpenAI 兼容服务。完整的环境变量、工作区管理、API Key、并发验收和排障说明见 **[sm89-hy4-flash/README.md](sm89-hy4-flash/README.md)**。
 
 ## 方案对比
 
-| 项目 | TP4 MXFP4 | TP8 K64 |
+| 项目 | TP4 MXFP4 | TP8 FP8 |
 | --- | --- | --- |
 | 显卡 | 4 张 RTX 4080 SUPER 32 GiB | 8 张 RTX 4080 SUPER 32 GiB |
-| 路由专家 | MXFP4（每 32 元素一组 E8M0 尺度） | K64 FP8（每 64 元素一个 F32 尺度） |
+| 路由专家 | MXFP4（每 32 元素一组 E8M0 尺度） | FP8（K64 分组，每 64 元素一个 F32 尺度） |
 | Engram | FP8 E4M3 + E8M0，驻留主机 RAM | BF16，磁盘模式，16 GiB 行缓存 |
 | 其余权重 | 除专家/Engram 外保持源精度，导出启用在线 MXFP8 | 除专家外保持源精度；Engram 为 BF16 |
 | 文本并发 / prefill 分块 | 8 路 / 8192 | 8 路 / 8192 |
 | 服务端 DFly2.1 草稿数 | 4（核心固定 width=5） | 2（默认，可在已导出宽度内调整） |
 | 安装/构建入口 | [setup-tp4.sh](sm89-hy4-flash/setup-tp4.sh) | [setup-tp8.sh](sm89-hy4-flash/setup-tp8.sh) |
 | 启动入口 | [server-tp4.sh](sm89-hy4-flash/server-tp4.sh) | [server-tp8.sh](sm89-hy4-flash/server-tp8.sh) |
+
+> 模式名称写作 **TP8 FP8**；脚本参数 `--k64-tp8` 和配方标记 `hy41-tp8-k64-8192` 中的 `k64` 表示 FP8 专家按 64 元素分组，不是另一种权重精度。
 
 模型名统一为 `Hy4-Flash`，默认监听 `127.0.0.1:8075`。TP4 和 TP8 使用重叠的 GPU 集合并共用默认端口，**不能同时运行**；两种模式必须使用彼此独立的工作区。
 
@@ -48,7 +50,7 @@ export CUDA_VISIBLE_DEVICES=0,1,2,3
 bash sm89-hy4-flash/setup-tp4.sh /path/to/tp4-workspace
 ```
 
-TP8 K64（8 卡）：
+TP8 FP8（8 卡）：
 
 ```bash
 export CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
@@ -70,7 +72,7 @@ bash sm89-hy4-flash/setup-tp4.sh /path/to/tp4-workspace /path/to/Hy4.1-flash-BF1
 # TP4 MXFP4（4 卡）
 bash sm89-hy4-flash/server-tp4.sh /path/to/tp4-workspace
 
-# TP8 K64（8 卡）
+# TP8 FP8（8 卡）
 bash sm89-hy4-flash/server-tp8.sh /path/to/tp8-workspace
 ```
 
@@ -88,7 +90,7 @@ HY4_KV_CACHE_LIMIT=524288 \
   bash sm89-hy4-flash/server-tp4.sh /path/to/tp4-workspace
 ```
 
-TP4 MXFP4 默认草稿数为 4（核心固定 width=5，只能运行 4 枚）；TP8 K64 默认 2，可在已导出宽度内通过 `HY4_MTP_DRAFT_TOKENS` 调整。修改端口后，客户端和压测脚本也要使用相同的 `FLARE_PORT`。
+TP4 MXFP4 默认草稿数为 4（核心固定 width=5，只能运行 4 枚）；TP8 FP8 默认 2，可在已导出宽度内通过 `HY4_MTP_DRAFT_TOKENS` 调整。修改端口后，客户端和压测脚本也要使用相同的 `FLARE_PORT`。
 
 ## API Key 与调用
 

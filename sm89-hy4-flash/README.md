@@ -1,4 +1,4 @@
-# Hy4.1-Flash SM89 统一部署手册（TP4 MXFP4 / TP8 K64）
+# Hy4.1-Flash SM89 统一部署手册（TP4 MXFP4 / TP8 FP8）
 
 本目录把两种 SM89 部署合并到同一套代码中：同一套依赖构建、配方补丁、BF16 转换器、签名校验和 OpenAI 兼容服务，只是张量并行度和路由专家精度不同。
 
@@ -7,7 +7,7 @@
 | 构建/安装入口 | [setup-tp4.sh](setup-tp4.sh) | [setup-tp8.sh](setup-tp8.sh) |
 | 启动入口 | [server-tp4.sh](server-tp4.sh) | [server-tp8.sh](server-tp8.sh) |
 | 默认物理 GPU（脚本配置） | `5,6,7,8` | `0,1,2,3,5,6,7,8` |
-| 路由专家 | MXFP4（每 32 元素一组，E8M0 尺度） | K64 FP8（E4M3 + 每 64 元素一个 F32 尺度） |
+| 路由专家 | MXFP4（每 32 元素一组，E8M0 尺度） | FP8（K64 分组，E4M3 + 每 64 元素一个 F32 尺度） |
 | Engram | FP8 E4M3 + E8M0，驻留主机 RAM | BF16，磁盘模式，16 GiB 行缓存 |
 | 其余权重 | 除专家/Engram 外保持源精度（BF16），导出启用在线 MXFP8 | 除专家外保持源精度（BF16，少量 F32）；Engram 为 BF16 |
 | 配方标记 | `hy41-tp4-mxfp4-8192` | `hy41-tp8-k64-8192` |
@@ -86,7 +86,7 @@ FLARE_HOST=0.0.0.0 bash sm89-hy4-flash/server-tp8.sh "$TP8_WORK"
 | `FLARE_API_KEY_FILE` | 工作区 `api-key`（存在时） | 服务端/客户端覆盖 API Key 文件 |
 | `PREFIX_CACHE_MEMORY` | `64G` | 主机前缀缓存预算 |
 | `HY4_KV_CACHE_LIMIT` | `memory` | 共享 KV 容量；默认 `memory`（按可用显存自动规划），也可设置固定 token 数（如 `524288`） |
-| `HY4_MTP_DRAFT_TOKENS` | TP4 MXFP4 为 `4`；TP8 K64 为 `2` | 服务端 DFly2.1 草稿数；TP8 K64 可在已导出 width 1–5 内调整，TP4 MXFP4 当前核心固定为 width=5，只能运行 4 枚 |
+| `HY4_MTP_DRAFT_TOKENS` | TP4 MXFP4 为 `4`；TP8 FP8 为 `2` | 服务端 DFly2.1 草稿数；TP8 FP8 可在已导出 width 1–5 内调整，TP4 MXFP4 当前核心固定为 width=5，只能运行 4 枚 |
 | `HY4_EMBEDDING_STORAGE` | TP8 为 `disk` | TP8 Engram 存储位置；TP4 固定走 RAM |
 | `HY4_EMBEDDING_CACHE` / `HY4_EMBEDDING_WORKERS` | `16G` / `4` | TP8 磁盘 Engram 的行缓存和 worker 数 |
 | `SM89_PYTHON` | 自动发现可用的 Python 3.12 | 构建/运行使用的 Python 解释器 |
@@ -114,7 +114,7 @@ kill -TERM "$(cat "$W/logs/server.pid")"
 cd /path/to/flare-hy4flash-sm89
 BF16_DIR=/path/to/Hy4.1-flash-BF16
 
-# TP8：8 卡 K64
+# TP8：8 卡 FP8
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
 bash sm89-hy4-flash/setup-tp8.sh /path/to/new-tp8-workspace "$BF16_DIR"
 
@@ -126,7 +126,7 @@ bash sm89-hy4-flash/setup-tp4.sh /path/to/new-tp4-workspace "$BF16_DIR"
 `setup-*` 会自动完成：
 
 1. 准备或复用固定版本的运行时、原生导出器、模型配方和 FlashInfer。
-2. 从 BF16 源做转换：TP4 生成 MXFP4 专家和 FP8 Engram；TP8 生成 K64 专家和 BF16 Engram。
+2. 从 BF16 源做转换：TP4 生成 MXFP4 专家和 FP8 Engram；TP8 生成 FP8 专家和 BF16 Engram。
 3. 导出、优化并本地签名核心。
 4. 校验签名、rank 数量、并发规格和验证宽度。
 
@@ -137,7 +137,9 @@ bash sm89-hy4-flash/setup-tp4.sh /path/to/new-tp4-workspace "$BF16_DIR"
 | 模式 | `tensor-parallel` 内容 |
 | --- | --- |
 | TP4 MXFP4 | `hy41-tp4-mxfp4-8192` |
-| TP8 K64 | `hy41-tp8-k64-8192` |
+| TP8 FP8 | `hy41-tp8-k64-8192` |
+
+> 模式名称写作 **TP8 FP8**；脚本参数 `--k64-tp8` 和配方标记 `hy41-tp8-k64-8192` 中的 `k64` 表示 FP8 专家按 64 元素分组，不是另一种权重精度。已有工作区无需改名或重建。
 
 已有核心的工作区可直接使用；需要重新转换或更换配方时请新建工作区，不要手工修改签名、清单或配方标记。
 
@@ -223,12 +225,12 @@ bash sm89-hy4-flash/hy41.sh --k64-tp8 bench "$TP8_WORK"
 
 ## 模式选择建议
 
-- **优先模型精度**：选 TP8 K64。8 卡 K64 路由专家权重重建余弦相似度抽样约 `0.99968`，Engram 保持 BF16，适合对数值精度更敏感的场景；代价是更多显卡和较低吞吐。
+- **优先模型精度**：选 TP8 FP8。8 卡 FP8 路由专家权重重建余弦相似度抽样约 `0.99968`，Engram 保持 BF16，适合对数值精度更敏感的场景；代价是更多显卡和较低吞吐。
 - **更少显卡**：选 TP4 MXFP4。4 卡即可运行，路由专家是 MXFP4；代价是专家精度较低。TP4 的 Engram 使用主机 RAM。
 - 两种模式的主体 KV cache 布局都来自模型配方：12 层稀疏索引注意力的分页 KV 是 FP8（656 B/记录，含 FP32 tile scale 和 BF16 RoPE），索引器 key 也是 FP8；30 层滑动窗口本地状态是 BF16。默认未启用 `--lossless-kv-compression`。
 - 推测解码使用 Hy4.1 自带的 5 层 **DFly2.1** 草稿模型。核心契约里的 `speculative_proposal_source = mtp` 和导出参数 `--mtp-only` 是运行时对“学习式草稿提案”的通用命名，不是另一套独立的 MTP 草稿模型；DFly2.1 内部还会使用 checkpoint 的 `mtp_fusion` 权重。两个核心每个 rank 都包含 25 张 `speculative{batch}x{width}` 图（batch 1/2/4/6/8 × width 1–5），没有 `-no-mtp` 回退图。
-- 当前默认关闭自适应验证：TP8 K64 服务使用 `--mtp-draft-tokens 2`，TP4 MXFP4 使用 `--mtp-draft-tokens 4`。计算图和导出参数一致，但两个核心的固定宽度设置不同：TP8 K64 核心没有固定验证宽度，可用 `HY4_MTP_DRAFT_TOKENS` 在 2–4 之间调整；TP4 MXFP4 核心导出时带了 `speculative_fixed_width=5`，服务端只能运行 4 枚草稿，尝试改成 2 或 3 会被运行时拒绝（需要重新导出不带固定宽度的核心才能调整）。
-- 草稿数并不是越多越快：每多一枚草稿都会增加每轮目标验证行数，更深草稿的接受率通常更低。参考测试中，TP8 K64 的 3 枚草稿比 2 枚慢约 6%–10%，所以默认保持 2。
+- 当前默认关闭自适应验证：TP8 FP8 服务使用 `--mtp-draft-tokens 2`，TP4 MXFP4 使用 `--mtp-draft-tokens 4`。计算图和导出参数一致，但两个核心的固定宽度设置不同：TP8 FP8 核心没有固定验证宽度，可用 `HY4_MTP_DRAFT_TOKENS` 在 2–4 之间调整；TP4 MXFP4 核心导出时带了 `speculative_fixed_width=5`，服务端只能运行 4 枚草稿，尝试改成 2 或 3 会被运行时拒绝（需要重新导出不带固定宽度的核心才能调整）。
+- 草稿数并不是越多越快：每多一枚草稿都会增加每轮目标验证行数，更深草稿的接受率通常更低。参考测试中，TP8 FP8 的 3 枚草稿比 2 枚慢约 6%–10%，所以默认保持 2。
 - 这里的 TP4 默认配方是 **MXFP4**（`--mxfp4`）。`hy41.sh` 无模式参数时仍会进入旧的 TP4 K128 配方，不要把两者混用。
 
 ## 与旧入口和旧文档的关系
@@ -239,8 +241,8 @@ bash sm89-hy4-flash/hy41.sh --k64-tp8 bench "$TP8_WORK"
 | --- | --- |
 | [setup-tp4.sh](setup-tp4.sh) | TP4 MXFP4 构建/验证（推荐） |
 | [server-tp4.sh](server-tp4.sh) | TP4 MXFP4 启动（推荐） |
-| [setup-tp8.sh](setup-tp8.sh) | TP8 K64 构建/验证（推荐） |
-| [server-tp8.sh](server-tp8.sh) | TP8 K64 启动（推荐） |
+| [setup-tp8.sh](setup-tp8.sh) | TP8 FP8 构建/验证（推荐） |
+| [server-tp8.sh](server-tp8.sh) | TP8 FP8 启动（推荐） |
 | [hy41.sh](hy41.sh) | 两种模式和调试动作的共享驱动 |
 | [setup.sh](setup.sh) / [serverun.sh](serverun.sh) | 兼容旧用法的带模式参数入口 |
 | [hy41-tp8.sh](hy41-tp8.sh) | 更早的多模式兼容入口（加 `--tp8` 时为 TP8 MXFP4） |
@@ -256,7 +258,7 @@ bash sm89-hy4-flash/hy41.sh --k64-tp8 bench "$TP8_WORK"
 模式参数对应关系：
 
 - `hy41.sh --mxfp4 ...`：TP4 MXFP4（`setup-tp4.sh` / `server-tp4.sh` 使用）
-- `hy41.sh --k64-tp8 ...`：TP8 K64（`setup-tp8.sh` / `server-tp8.sh` 使用）
+- `hy41.sh --k64-tp8 ...`：TP8 FP8（`setup-tp8.sh` / `server-tp8.sh` 使用）
 - `hy41.sh --tp8 ...`：TP8 MXFP4（兼容）
 - `hy41.sh --tp2 ...`：TP2 MXFP4 四槽原版
 - `hy41.sh --tp2-short ...`：TP2 MXFP4 八槽 Short 版
