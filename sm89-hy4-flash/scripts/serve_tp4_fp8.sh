@@ -21,6 +21,7 @@ shift
 
 WORK_DIR="${WORK_DIR:?Set WORK_DIR to your TP4 workspace}"
 PREFIX_MEM="${PREFIX_CACHE_MEMORY:-${HOST_PREFIX_CACHE_LIMIT:-64G}}"
+KV_LIMIT="${HY4_KV_CACHE_LIMIT:-524288}"
 
 default_bin="$WORK_DIR/bin/flare"
 if [[ ! -x $default_bin ]]; then default_bin="$WORK_DIR/flare"; fi
@@ -160,8 +161,8 @@ PY
 )"
 
 if [[ $check == true ]]; then
-  printf 'TP4 FP8 %s profile, engine %s, core %s, prefix_cache_memory %s\n' \
-    "$profile" "$FLARE_BIN" "$CORE" "$PREFIX_MEM"
+  printf 'TP4 FP8 %s profile, engine %s, core %s, prefix_cache_memory %s, kv_cache_limit %s\n' \
+    "$profile" "$FLARE_BIN" "$CORE" "$PREFIX_MEM" "$KV_LIMIT"
   exec "$FLARE_BIN" --version
 fi
 
@@ -177,7 +178,7 @@ exec "$FLARE_BIN" run "$CORE" \
   --gpus 0,1,2,3 \
   --bypass-performance-check \
   --embedding-table-storage ram \
-  --kv-cache-limit memory \
+  --kv-cache-limit "$KV_LIMIT" \
   "${scheduling[@]}" \
   --mtp-draft-tokens "${HY4_MTP_DRAFT_TOKENS:-2}" \
   --no-mtp-adaptive-verification \

@@ -76,6 +76,7 @@ FLARE_HOST=0.0.0.0 bash sm89-hy4-flash/server-tp8.sh "$TP8_WORK"
 | `FLARE_PORT` | `8075` | HTTP 端口 |
 | `FLARE_API_KEY_FILE` | 工作区 `api-key`（存在时） | 服务端/客户端覆盖 API Key 文件 |
 | `PREFIX_CACHE_MEMORY` | `64G` | 主机前缀缓存预算 |
+| `HY4_KV_CACHE_LIMIT` | `524288` | 共享 KV 上下文上限（总 KV 池 token 数）；TP4 和 TP8 默认都限制为 524288 |
 | `HY4_MTP_DRAFT_TOKENS` | TP4 MXFP4 为 `4`；TP8 K64 为 `2` | 服务端 DFly2.1 草稿数；TP8 K64 可在已导出 width 1–5 内调整，TP4 MXFP4 当前核心固定为 width=5，只能运行 4 枚 |
 | `HY4_EMBEDDING_STORAGE` | TP8 为 `disk` | TP8 Engram 存储位置；TP4 固定走 RAM |
 | `HY4_EMBEDDING_CACHE` / `HY4_EMBEDDING_WORKERS` | `16G` / `4` | TP8 磁盘 Engram 的行缓存和 worker 数 |
